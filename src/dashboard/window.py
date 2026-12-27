@@ -11,6 +11,7 @@ from PySide6.QtGui import QDesktopServices, QIcon, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QBoxLayout,
+    QCheckBox,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -19,7 +20,9 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QMainWindow,
+    QMenu,
     QMessageBox,
+    QPlainTextEdit,
     QScrollArea,
     QSizePolicy,
     QStackedWidget,
@@ -36,22 +39,32 @@ from .scan import Scan
 from .theme import box, button, icon, label, paint_icon, system_colors, theme
 from .theme_library import ThemeLibrary
 from .theme_picker import ThemePicker
-from .views import Detail, Tile, divider, selectable
+from .views import Detail, Tile, divider
 
 
-def message(owner, title, text, ask=False):
+def message(owner, title, text):
     dlg = QMessageBox(owner)
     dlg.setWindowTitle(title)
     dlg.setTextFormat(Qt.TextFormat.PlainText)
     dlg.setText(text)
-    if ask:
-        dlg.setIcon(QMessageBox.Icon.Warning)
-        dlg.setStandardButtons(QMessageBox.StandardButton.Cancel)
-        launch = dlg.addButton("Launch", QMessageBox.ButtonRole.AcceptRole)
-        dlg.setDefaultButton(QMessageBox.StandardButton.Cancel)
-        dlg.exec()
-        return dlg.clickedButton() == launch
     dlg.exec()
+    dlg.deleteLater()
+
+
+def launch_prompt(owner, program):
+    dlg = QMessageBox(owner)
+    dlg.setWindowTitle("Launch program?")
+    dlg.setTextFormat(Qt.TextFormat.PlainText)
+    dlg.setText(
+        "Run this local program? Only continue if you trust the project and its files."
+        f"\n\nProgram\n{program}\n\nWorking folder\n{program.parent}"
+    )
+    dlg.setIcon(QMessageBox.Icon.Warning)
+    dlg.setStandardButtons(QMessageBox.StandardButton.Cancel)
+    launch = dlg.addButton("Launch", QMessageBox.ButtonRole.AcceptRole)
+    dlg.setDefaultButton(QMessageBox.StandardButton.Cancel)
+    dlg.setCheckBox(QCheckBox("Don’t ask again for any project", dlg))
+    return dlg, launch
 
 
 def clear(layout):
@@ -663,6 +676,21 @@ class Dashboard(QMainWindow):
                 "The project folder could not be opened. Refresh to check its location.",
             )
 
+    def launch_menu(self, item, position):
+        menu = QMenu(self)
+        menu.setAccessibleName("Launch options")
+        edit = menu.addAction("Edit path…")
+        edit.triggered.connect(lambda: self.configure(item))
+        if not self.prefs.ask_before_launch:
+            restore = menu.addAction("Ask before launching")
+            restore.triggered.connect(self.restore_confirmation)
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(position)
+
+    def restore_confirmation(self):
+        self.prefs.ask_before_launch = True
+        self.save()
+
     def configure(self, item):
         dlg = QDialog(self)
         dlg.setWindowTitle("Launch settings")
@@ -671,7 +699,7 @@ class Dashboard(QMainWindow):
         layout.addWidget(label("Launch settings", "heading"))
         layout.addWidget(
             label(
-                "Choose a program inside this project. Each launch requires confirmation. Only run software you trust.",
+                "Choose a program inside this project. Only run software you trust.",
                 "muted",
                 True,
             )
@@ -686,13 +714,16 @@ class Dashboard(QMainWindow):
         for choice in choices:
             items.addItem(choice.name, choice)
         items.setCurrentIndex(choices.index(target) + 1 if target else 0)
-        info = selectable("")
+        info = QPlainTextEdit()
+        info.setReadOnly(True)
+        info.setAccessibleName("Program path")
+        info.setMinimumHeight(info.fontMetrics().height() * 3 + 32)
         layout.addWidget(items)
         layout.addWidget(info, 1)
 
         def update():
             path = items.currentData() or next(iter(item.launchers), None)
-            info.setText(str(path) if path else "No compatible build detected.")
+            info.setPlainText(str(path) if path else "No compatible build detected.")
 
         def browse():
             path, _ = QFileDialog.getOpenFileName(
@@ -708,8 +739,10 @@ class Dashboard(QMainWindow):
                 except ValueError as ex:
                     message(dlg, "Cannot use this file", str(ex))
                     return
-                items.addItem(program.name, program)
-                items.setCurrentIndex(items.count() - 1)
+                if program not in choices:
+                    choices.append(program)
+                    items.addItem(program.name, program)
+                items.setCurrentIndex(choices.index(program) + 1)
 
         items.currentIndexChanged.connect(update)
         update()
@@ -719,8 +752,11 @@ class Dashboard(QMainWindow):
         row.addWidget(button("Cancel", "", dlg.reject))
         row.addWidget(button("Save", "", dlg.accept, role="primary"))
         layout.addLayout(row)
-        if dlg.exec():
-            if choice := items.currentData():
+        accepted = dlg.exec()
+        choice = items.currentData()
+        dlg.deleteLater()
+        if accepted:
+            if choice:
                 try:
                     self.prefs.selected[item.path] = validate_launcher(item.path, choice)
                 except ValueError as ex:
@@ -742,13 +778,18 @@ class Dashboard(QMainWindow):
             return
         try:
             program = validate_launcher(item.path, target)
-            if message(
-                self,
-                "Launch program?",
-                f"Run this local program? Only continue if you trust the project and its files.\n\nProgram\n{program}\n\nWorking folder\n{program.parent}",
-                True,
-            ):
-                run_launcher(item.path, program)
+            if self.prefs.ask_before_launch:
+                dlg, launch = launch_prompt(self, program)
+                dlg.exec()
+                confirmed = dlg.clickedButton() == launch
+                remember = dlg.checkBox().isChecked()
+                dlg.deleteLater()
+                if not confirmed:
+                    return
+                if remember:
+                    self.prefs.ask_before_launch = False
+                    self.save()
+            run_launcher(item.path, program)
         except (ValueError, OSError) as ex:
             message(self, "Launch failed", str(ex) + "\n\nCheck Launch settings in the project details.")
 

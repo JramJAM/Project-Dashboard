@@ -406,7 +406,10 @@ class Theme(QObject):
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
         QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
         QToolTip, QMenu {{ background: {self.popup}; color: {self.popup_text}; border: 1px solid {self.control_border}; padding: 5px; }}
+        QMenu::item {{ padding: 7px 16px; border-radius: 4px; }}
         QMenu::item:selected {{ background: {self.soft}; color: {self.selected_text}; }}
+        QCheckBox {{ color: {self.ink}; spacing: 7px; }}
+        QCheckBox:focus {{ outline: 2px solid {self.focus}; }}
         QPushButton#choice {{ background: {self.card}; border: 1px solid {self.line}; border-radius: 9px; padding: 0; }}
         QPushButton#choice:checked {{ border: 2px solid {self.accent}; }}
         QPushButton#choice:hover, QPushButton#choice:focus {{ border: 2px solid {self.focus}; }}

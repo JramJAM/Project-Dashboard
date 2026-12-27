@@ -1,4 +1,4 @@
-"""Find likely desktop builds without running them. Only run after confirmation."""
+"""Find likely desktop builds without running them. Only run on a deliberate launch."""
 
 import os
 import re
@@ -202,7 +202,7 @@ def _system_dll_search():
 
 
 def run_launcher(project: Path, target: Path) -> None:
-    """Start only the confirmed file, with no shell, arguments or inherited I/O."""
+    """Recheck the chosen file and start it with no shell, arguments or inherited I/O."""
     env = _child_environment()
     target = validate_launcher(project, target)
     with _system_dll_search():

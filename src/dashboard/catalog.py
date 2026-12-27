@@ -86,6 +86,8 @@ class Preferences:
             else {}
         )
         self.list_view = data.get("list") is True
+        # Only an explicit JSON false opts out. Old or malformed preferences ask.
+        self.ask_before_launch = data.get("ask_before_launch") is not False
         self.sort = data.get("sort") if data.get("sort") in SORTS else SORTS[0]
 
     def save(self):
@@ -94,6 +96,7 @@ class Preferences:
             favorites=sorted(map(str, self.stars)),
             launchers={str(k): str(v) for k, v in self.selected.items()},
             list=self.list_view,
+            ask_before_launch=self.ask_before_launch,
             sort=self.sort,
         )
         self.file.parent.mkdir(parents=True, exist_ok=True)

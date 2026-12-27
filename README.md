@@ -55,9 +55,17 @@ To remove a copy, choose **Add/remove themes**, **Remove** and **Confirm remove*
 
 ### Open a folder or run a program
 
-Select the folder icon to open a project in your file manager. To run a build, choose **Launch** and review the exact program and working folder. **Only confirm if you trust the project and its files.** The dashboard asks every time. Cancel is the default.
+Select the folder icon to open a project in your file manager. Choose **Launch** to review the program and working folder. **Only launch software you trust.** The dashboard asks by default, with **Cancel** selected.
 
-If you see **Set up**, choose **Browse** and select a Windows executable or a Linux executable binary inside the project. Save your choice, then select **Launch**. Saving does not start the program. To change it later, open the project and choose **Launch settings** beside the launch button. Choose **Automatic detection** to return to the suggested build.
+![Launch confirmation showing the sample program, working folder and unchecked option to skip future confirmations](docs/screenshots/launch.png)
+
+To skip this question for **all projects**, check **Don’t ask again for any project** and confirm with **Launch**. The setting lasts across restarts. Canceling or closing the question keeps confirmations on. To restore them, right-click any **Launch** or **Set up** button and select **Ask before launching**. Scanning and editing paths never start programs.
+
+### Change a project's launch path
+
+1. Right-click **Launch** on a card, in the list or in project details. Choose **Edit path…**. You can also focus the button and press **Shift+F10**. If you see **Set up**, select it to open the same settings.
+2. Review the current path. Pick a detected build or choose **Browse** to select a Windows executable or Linux executable binary inside the project.
+3. Choose **Save** to remember this program for just this project. Choose **Cancel** to leave the path unchanged. To return to the suggested build, select **Automatic detection** and save.
 
 ## System Requirements
 

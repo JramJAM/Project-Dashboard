@@ -10,9 +10,17 @@ from pathlib import Path
 from unittest.mock import patch
 
 from PySide6.QtCore import QEvent, Qt, QTimer
-from PySide6.QtGui import QFont, QFontDatabase, QImage
+from PySide6.QtGui import QContextMenuEvent, QFont, QFontDatabase, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QPushButton
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QLabel,
+    QMenu,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+)
 
 from dashboard.catalog import Preferences, date_label, defaults, query
 from dashboard.models import Details, GitInfo, Issue, Project
@@ -49,7 +57,8 @@ class CatalogTests(unittest.TestCase):
         saved = Preferences(self.file)
         self.assertEqual(vars(p), vars(saved))
         self.assertEqual(
-            set(json.loads(self.file.read_text())), {"roots", "favorites", "launchers", "list", "sort"}
+            set(json.loads(self.file.read_text())),
+            {"roots", "favorites", "launchers", "list", "sort", "ask_before_launch"},
         )
         self.file.write_bytes(b"invalid")
         with patch("dashboard.catalog.defaults", return_value=[]):
@@ -74,6 +83,12 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(query([b, a], self.prefs), [a, b])
         self.assertEqual(date_label(0), "Unknown")
         self.assertEqual(date_label(1e200), "Unknown")
+
+    def test_confirmation_defaults_to_on_unless_explicitly_disabled(self):
+        self.assertTrue(self.prefs.ask_before_launch)
+        for value in (0, None, "false", [], True):
+            self.file.write_text(json.dumps({"roots": [], "ask_before_launch": value}))
+            self.assertTrue(Preferences(self.file).ask_before_launch)
 
     def test_bad_images_are_never_executed_or_shown(self):
         for name in ("icon.svg", "overview.png"):
@@ -221,6 +236,144 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue(
             all(str(target) in text and str(target.parent) in text and cancel for text, cancel in dialogs)
         )
+
+    def program(self, name, folder=None):
+        # Inert header, sufficient for the real path checks. No executable code.
+        target = (folder or self.project) / (name + (".exe" if os.name == "nt" else ""))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(
+            b"MZ" + bytes(58) + (64).to_bytes(4, "little") + b"PE\0\0" + bytes(18) + b"\x02\0"
+            if os.name == "nt"
+            else b"\x7fELF\x02\x01" + bytes(10) + b"\x03\0\x3e\0"
+        )
+        target.chmod(0o755)
+        return target
+
+    def options(self, keyboard=False):
+        parent = self.w.detail or self.tile()
+        control = next(b for b in parent.findChildren(QPushButton) if b.text() == "Launch")
+        if keyboard:
+            self.w.activateWindow()
+            control.setFocus()
+            self.app.processEvents()
+            self.assertTrue(control.hasFocus())
+            QTest.keyClick(control, Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier)
+        else:
+            QTest.mouseClick(control, Qt.MouseButton.RightButton)
+            if not self.app.activePopupWidget():
+                # The offscreen backend does not generate native context menu events.
+                p = control.rect().center()
+                self.app.sendEvent(
+                    control, QContextMenuEvent(QContextMenuEvent.Reason.Mouse, p, control.mapToGlobal(p))
+                )
+        menu = self.app.activePopupWidget()
+        self.assertIsInstance(menu, QMenu)
+        self.assertEqual(menu.actions()[0].text(), "Edit path…")
+        return menu
+
+    def test_edit_launch_path_across_views(self):
+        w = self.w
+        auto = self.program("Studio")
+        alternate = self.program("Other", self.project / "Custom folder")
+        w.refresh()
+        self.wait()
+        seen = []
+
+        def edit(accept):
+            dlg = self.app.activeModalWidget()
+            path = dlg.findChild(QPlainTextEdit)
+            before = path.toPlainText()
+            next(b for b in dlg.findChildren(QPushButton) if b.text() == "Browse").click()
+            seen.append((before, path.toPlainText()))
+            dlg.accept() if accept else dlg.reject()
+
+        with (
+            patch("dashboard.window.run_launcher") as run,
+            patch("dashboard.window.launch_prompt") as prompt,
+            patch(
+                "dashboard.window.QFileDialog.getOpenFileName", return_value=(str(alternate), "")
+            ) as browse,
+        ):
+            for view in ("grid", "list", "details"):
+                if view == "list":
+                    w.views[1].click()
+                    self.wait()
+                    self.assertTrue(self.tile().compact)
+                if view == "details":
+                    self.tile().name.click()
+                    self.wait()
+                menu = self.options(keyboard=view == "list")
+                QTimer.singleShot(40, lambda: edit(view == "list"))
+                QTest.mouseClick(
+                    menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(menu.actions()[0]).center()
+                )
+                self.wait()
+                expected = None if view == "grid" else alternate
+                self.assertEqual(Preferences(w.prefs.file).selected.get(self.project), expected)
+            self.assertEqual(seen, [(str(auto), str(alternate))] * 2 + [(str(alternate), str(alternate))])
+            browse.return_value = (str(self.root / "missing"), "")
+            with patch("dashboard.window.message") as error:
+                QTimer.singleShot(40, lambda: edit(False))
+                w.configure(w.detail.item)
+                error.assert_called_once()
+            self.assertEqual(seen[-1], (str(alternate), str(alternate)))
+            self.assertEqual(Preferences(w.prefs.file).selected[self.project], alternate)
+            run.assert_not_called()
+            prompt.assert_not_called()
+
+    def test_confirmation_opt_out_cancel_restart_and_restore(self):
+        w = self.w
+        first = self.program("Studio")
+        second = self.program("Editor", self.root / "Sibling")
+        other = Project(second.parent, Details("Other", "", "Other", 0), GitInfo(), (second,))
+        w.refresh()
+        self.wait()
+        item = self.tile().item
+        original = w.prefs.file.read_bytes()
+        seen = []
+
+        def respond(choice):
+            dlg = self.app.activeModalWidget()
+            check = dlg.checkBox()
+            seen.append((check.isVisible(), check.isChecked(), check.text()))
+            check.click()
+            if choice == "close":
+                dlg.close()
+            else:
+                next(b for b in dlg.buttons() if b.text() == choice).click()
+
+        with patch("dashboard.window.run_launcher") as run:
+            for action in ("Cancel", "close"):
+                QTimer.singleShot(40, lambda: respond(action))
+                w.launch(item)
+                self.assertTrue(w.prefs.ask_before_launch)
+                self.assertEqual(w.prefs.file.read_bytes(), original)
+                run.assert_not_called()
+            QTimer.singleShot(40, lambda: respond("Launch"))
+            w.launch(item)
+            self.assertEqual(seen, [(True, False, "Don’t ask again for any project")] * 3)
+            run.assert_called_once_with(self.project, first)
+            w.prefs = Preferences(w.prefs.file)
+            self.assertFalse(w.prefs.ask_before_launch)
+            with patch("dashboard.window.launch_prompt") as prompt:
+                w.launch(other)
+                run.assert_called_with(other.path, second)
+                second.unlink()
+                with patch("dashboard.window.message") as error:
+                    w.launch(other)
+                    error.assert_called_once()
+                self.assertEqual(run.call_count, 2)
+                menu = self.options()
+                restore = next(a for a in menu.actions() if a.text() == "Ask before launching")
+                QTest.mouseClick(
+                    menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(restore).center()
+                )
+                self.assertTrue(Preferences(w.prefs.file).ask_before_launch)
+                prompt.assert_not_called()
+            QTimer.singleShot(40, lambda: respond("Cancel"))
+            w.launch(item)
+            self.assertEqual(len(seen), 4)
+            self.assertEqual(run.call_count, 2)
 
     def test_header_appearance_actions_preserve_open_project(self):
         w = self.w

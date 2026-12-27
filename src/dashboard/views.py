@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFontMetrics, QTextLayout
+from PySide6.QtGui import QFontMetrics, QShortcut, QTextLayout
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -99,16 +99,26 @@ def actions(owner, item, layout, compact=False):
         )
     )
     target = owner.prefs.target(item)
-    layout.addWidget(
-        button(
-            "Launch" if target else "Set up",
-            "play" if target else "add",
-            lambda: owner.launch(item),
-            "Review launch" if target else "Choose a local program",
-            "primary" if target else "",
-            15,
-        )
+    launch = button(
+        "Launch" if target else "Set up",
+        "play" if target else "add",
+        lambda: owner.launch(item),
+        "Launch program · Right-click for launch options" if target else "Choose a local program",
+        "primary" if target else "",
+        15,
     )
+    layout.addWidget(launch)
+    launch.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+
+    def options(point=None):
+        if point is None or not launch.rect().contains(point):
+            point = launch.rect().bottomLeft()
+        owner.launch_menu(item, launch.mapToGlobal(point))
+
+    launch.customContextMenuRequested.connect(options)
+    for key in ("Shift+F10", "Menu"):
+        shortcut = QShortcut(key, launch, activated=options)
+        shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
 
 
 def stats(item):

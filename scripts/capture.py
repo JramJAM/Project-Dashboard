@@ -27,7 +27,7 @@ from dashboard.preview import POOL
 from dashboard.theme import theme
 from dashboard.theme_library import ROLES
 from dashboard.theme_picker import ThemePicker
-from dashboard.window import Dashboard
+from dashboard.window import Dashboard, launch_prompt
 
 SAMPLES = [
     (
@@ -341,6 +341,17 @@ def capture(destination):
                 window.show_project(root / "Pulse Monitor")
             wait()
             assert window.grab().save(str(destination / f"{view}.png"))
+        # Illustrate a synthetic path without exposing the temporary profile or starting anything.
+        example = Path(
+            "C:/Projects/Pulse Monitor/Pulse Monitor.exe"
+            if os.name == "nt"
+            else "/projects/Pulse Monitor/Pulse Monitor"
+        )
+        prompt, _ = launch_prompt(window, example)
+        prompt.show()
+        wait()
+        assert prompt.grab().save(str(destination / "launch.png"))
+        prompt.reject()
         source = Path(tmp) / "examples.json"
         source.write_text(json.dumps(example_themes()), encoding="utf-8")
         assert window.library.import_file(source) == (4, 0)
