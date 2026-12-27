@@ -25,6 +25,8 @@ from PySide6.QtWidgets import QApplication
 from dashboard.catalog import Preferences
 from dashboard.preview import POOL
 from dashboard.theme import theme
+from dashboard.theme_library import ROLES
+from dashboard.theme_picker import ThemePicker
 from dashboard.window import Dashboard
 
 SAMPLES = [
@@ -253,9 +255,45 @@ def populate(root):
                 os.utime(file, (timestamp, timestamp))
 
 
+def example_themes():
+    """Synthetic Theme Builder exports used only in the disposable manual profile."""
+    examples = [
+        ("Tidepool", "dark", "11212F 1B3042 34536A 74E1D1 E7F4FA"),
+        ("Citrus", "light", "FFFBF1 FFFFFF F1E5BE 627316 253513"),
+        ("Amethyst", "dark", "201A30 302640 503F68 CEA6FF F0E9FF"),
+        ("Clay", "light", "FFF6ED FFFFFF F0D8C7 A74326 451E1B"),
+    ]
+    roles = dict.fromkeys(ROLES, "s5")
+    for index, names in enumerate(
+        (
+            "appBackground inputBackground onPrimaryAction onPrimaryPressed onPrimaryHover",
+            "surface navigationBackground elevatedSurface secondaryAction",
+            "decorativeBorder controlBorder inputBorder selectedBackground alternateSurface",
+            "primaryAction primaryPressed primaryHover selectedBorder focusIndicator successForeground",
+        ),
+        1,
+    ):
+        roles.update(dict.fromkeys(names.split(), f"s{index}"))
+    return {
+        "schemaVersion": 2,
+        "themes": [
+            {
+                "schemaVersion": 2,
+                "id": name.lower(),
+                "name": name,
+                "appearance": mode,
+                "swatches": {f"s{i}": "#" + c for i, c in enumerate(colors.split(), 1)},
+                "roles": roles,
+            }
+            for name, mode, colors in examples
+        ],
+    }
+
+
 def capture(destination):
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     app = QApplication([])
+    app.installEventFilter(theme)
     if os.name == "nt":
         for file in ("segoeui.ttf", "seguisb.ttf", "segoeuib.ttf"):
             font = Path(os.environ["SystemRoot"]) / "Fonts" / file
@@ -303,6 +341,15 @@ def capture(destination):
                 window.show_project(root / "Pulse Monitor")
             wait()
             assert window.grab().save(str(destination / f"{view}.png"))
+        source = Path(tmp) / "examples.json"
+        source.write_text(json.dumps(example_themes()), encoding="utf-8")
+        assert window.library.import_file(source) == (4, 0)
+        picker = ThemePicker(window)
+        picker.show()
+        picker.choices[1].click()
+        wait()
+        assert picker.grab().save(str(destination / "themes.png"))
+        picker.accept()
         window.close()
 
 

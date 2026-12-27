@@ -131,7 +131,7 @@ class Preview(QAbstractButton):
             ratio = min((w - 20) / iw, (h - 18) / ih)
             dest = QRectF((w - iw * ratio) / 2, (h - ih * ratio) / 2, iw * ratio, ih * ratio)
             if self.big:
-                p.fillRect(frame, QColor(theme.field))
+                p.fillRect(frame, QColor(theme.canvas))
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(0, 0, 0, 45))
             p.drawRoundedRect(dest.adjusted(-2, 0, 2, 4), 6, 6)

@@ -10,14 +10,16 @@ from pathlib import Path
 from unittest.mock import patch
 
 from PySide6.QtCore import QEvent, Qt, QTimer
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QFont, QFontDatabase, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QPushButton
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QPushButton
 
 from dashboard.catalog import Preferences, date_label, defaults, query
 from dashboard.models import Details, GitInfo, Issue, Project
 from dashboard.preview import POOL, load_image
-from dashboard.theme import theme
+from dashboard.theme import contrast, theme
+from dashboard.theme_library import ROLES, ThemeLibrary
+from dashboard.theme_picker import ThemePicker
 from dashboard.views import Tile
 from dashboard.window import Dashboard, Folders
 
@@ -85,9 +87,20 @@ class DashboardTests(unittest.TestCase):
     def setUpClass(cls):
         with patch.dict(os.environ, QT_QPA_PLATFORM="offscreen"):
             cls.app = QApplication.instance() or QApplication([])
-        theme.apply(False)
+        # The Windows offscreen plugin otherwise measures every character as a square.
+        if os.name == "nt":
+            font_dir = Path(os.environ["SystemRoot"]) / "Fonts"
+            for name in ("segoeui.ttf", "seguisb.ttf", "segoeuib.ttf"):
+                handle = QFontDatabase.addApplicationFont(str(font_dir / name))
+                if handle >= 0:
+                    cls.addClassCleanup(QFontDatabase.removeApplicationFont, handle)
+            cls.addClassCleanup(cls.app.setFont, cls.app.font())
+            cls.app.setFont(QFont("Segoe UI", 10))
+        cls.app.installEventFilter(theme)
+        cls.addClassCleanup(cls.app.removeEventFilter, theme)
 
     def setUp(self):
+        theme.apply(False)
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         file = self.root / "settings.json"
         folder = self.root / "Portfolio"
@@ -208,6 +221,156 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue(
             all(str(target) in text and str(target.parent) in text and cancel for text, cancel in dialogs)
         )
+
+    def test_header_appearance_actions_preserve_open_project(self):
+        w = self.w
+        saved = w.prefs.file.read_bytes()
+        self.assertEqual(w.mode_button.property("glyph"), "sun")
+        self.assertIn("Switch to dark", w.mode_button.accessibleName())
+        self.assertEqual(w.palette_button.accessibleName(), "Color themes")
+        self.assertIs(w.focusWidget(), w.search)
+        for width in (740, 1340):
+            w.resize(width, 750)
+            self.wait()
+            title = w.findChild(QLabel, "brand").geometry()
+            mode, palette = w.mode_button.geometry(), w.palette_button.geometry()
+            self.assertTrue(0 < mode.left() - title.right() < 20)
+            self.assertTrue(0 < palette.left() - mode.right() < 10)
+            self.assertEqual(mode.center().y(), palette.center().y())
+            self.assertFalse(w.search_group.geometry().intersects(palette))
+        w.search.setText("studio")
+        self.wait()
+        self.tile().name.click()
+        w.detail.show_image(1)
+        detail = w.detail
+        QTest.mouseClick(w.mode_button, Qt.MouseButton.LeftButton)
+        self.assertTrue(theme.dark)
+        self.assertEqual(w.mode_button.property("glyph"), "moon")
+        self.assertEqual(ThemeLibrary(self.root).selected, "dark")
+        self.assertEqual(w.search.text(), "studio")
+        self.assertIs(w.detail, detail)
+        self.assertEqual(w.detail.index, 1)
+        observed = []
+
+        def inspect():
+            dialog = self.app.activeModalWidget()
+            if isinstance(dialog, ThemePicker):
+                observed.append(dialog.summary)
+                QTest.keyClick(dialog.choices[0], Qt.Key.Key_Return)
+            if dialog:
+                dialog.reject()
+
+        QTimer.singleShot(60, inspect)
+        QTest.keyClick(w.palette_button, Qt.Key.Key_Space)
+        self.assertEqual(observed, ["Dark selected"])
+        self.assertFalse(theme.dark)
+        self.assertEqual(ThemeLibrary(self.root).selected, "system")
+        self.assertEqual(saved, w.prefs.file.read_bytes())
+
+    def test_palette_import_preview_keyboard_and_removal(self):
+        w = self.w
+        source = self.root / "colors.json"
+        entry = dict(
+            schemaVersion=2,
+            id="lake",
+            name="Lake",
+            appearance="dark",
+            swatches={f"s{i}": "#182339" for i in range(1, 6)},
+            roles=dict.fromkeys(ROLES, "s1"),
+        )
+        source.write_text(
+            json.dumps(
+                dict(
+                    schemaVersion=2,
+                    themes=[entry, dict(entry, id="sand", name="Sand", appearance="light")],
+                )
+            )
+        )
+        original = source.read_bytes()
+        picker = ThemePicker(w)
+        picker.show()
+        picker.manage.click()
+        with patch(
+            "dashboard.theme_picker.QFileDialog.getOpenFileNames", return_value=([str(source)], "")
+        ):
+            picker.manage.click()
+            self.assertIn("Added 2", picker.hint.text())
+            picker.manage.click()
+            self.assertIn("Skipped 2", picker.hint.text())
+        QTest.keyClick(picker, Qt.Key.Key_Escape)
+        self.assertFalse(picker.managing)
+        picker.resize(720, 570)
+        self.wait()
+        self.assertEqual(picker.columns, 2)
+        system, lake, sand = picker.choices
+        QTest.keyClick(system, Qt.Key.Key_Down)
+        self.assertTrue(lake.isChecked())
+        self.assertTrue(theme.dark)
+        self.assertEqual(theme.card, "#182339")
+        self.assertGreaterEqual(contrast(theme.ink, theme.card), 4.5)
+        self.assertGreaterEqual(contrast(theme.on, theme.action), 4.5)
+        self.assertEqual(ThemeLibrary(self.root).current.id, "lake")
+        picker.resize(380, 400)
+        self.wait()
+        self.assertEqual(picker.columns, 1)
+        self.assertTrue(picker.stacked)
+        self.assertEqual(picker.scroll.horizontalScrollBar().maximum(), 0)
+        QTest.keyClick(lake, Qt.Key.Key_End)
+        self.assertTrue(sand.isChecked())
+        self.assertFalse(theme.dark)
+        QTest.keyClick(sand, Qt.Key.Key_Home)
+        self.assertIsNone(theme.custom)
+        lake.click()
+        picker.done_button.click()
+        w.mode_button.click()
+        self.assertEqual(w.library.selected, "light")
+        self.assertIsNone(theme.custom)
+        picker.show()
+        lake.click()
+        picker.manage.click()
+        remove = next(b for b in picker.findChildren(QPushButton) if b.accessibleName() == "Remove Lake")
+        remove.click()
+        self.assertEqual(remove.text(), "Confirm remove")
+        self.assertEqual(w.library.selected, "lake")
+        remove.click()
+        self.assertEqual(w.library.selected, "system")
+        self.assertIsNone(theme.custom)
+        self.assertEqual([t.id for t in ThemeLibrary(self.root).themes], ["sand"])
+        self.assertEqual(source.read_bytes(), original)
+        picker.done_button.click()
+        picker.done_button.click()
+        self.assertFalse(picker.isVisible())
+
+    def test_accessibility_override_and_scaled_header(self):
+        w = self.w
+        w.forced = None
+        w.library.select("dark")
+        w.resize(810, 700)
+        w.show_project(self.project)
+        w.detail.show_image(1)
+        colors = (False, "#3366aa", True, 1.5, False, "#ffffff", "#000000")
+        with patch("dashboard.theme.system_colors", return_value=colors):
+            w.apply_appearance()
+            self.wait()
+            self.assertFalse(w.mode_button.isEnabled())
+            self.assertEqual(w.library.selected, "dark")
+            self.assertTrue(w.header_wrapped)
+            self.assertLess(w.palette_button.geometry().bottom(), w.search_group.y())
+            self.assertIs(w.childAt(7, 7), w.corner)
+            self.assertEqual(w.detail.index, 1)
+        with patch("dashboard.theme.system_colors", return_value=(*colors[:2], False, 1, *colors[4:])):
+            w.apply_appearance()
+            self.wait()
+            self.assertTrue(w.mode_button.isEnabled())
+            self.assertTrue(theme.dark)
+            self.assertEqual(w.detail.index, 1)
+        w.back()
+        with patch("dashboard.theme.system_colors", return_value=colors):
+            w.apply_appearance()
+            self.wait()
+            self.assertEqual(w.title.text(), "All projects")
+            self.assertGreaterEqual(w.title.width(), w.title.sizeHint().width())
+            self.assertLess(w.title.geometry().bottom(), w.sort.y())
 
     def test_preferences_and_theme_rebuild_keep_real_target(self):
         self.w.show_project(self.project)

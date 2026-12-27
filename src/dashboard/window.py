@@ -6,10 +6,11 @@ import os
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QIcon, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QBoxLayout,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -33,6 +34,8 @@ from .license import LicenseTarget
 from .preview import load_image
 from .scan import Scan
 from .theme import box, button, icon, label, paint_icon, system_colors, theme
+from .theme_library import ThemeLibrary
+from .theme_picker import ThemePicker
 from .views import Detail, Tile, divider, selectable
 
 
@@ -116,11 +119,16 @@ class Folders(QDialog):
 
 
 class Dashboard(QMainWindow):
+    appearance_changed = Signal()
+
     def __init__(self, prefs=None, *, live_theme=True):
         super().__init__()
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(QIcon(str(resource("assets/dashboard.svg"))))
         self.prefs = prefs or Preferences()
+        self.library = ThemeLibrary(self.prefs.file.parent)
+        self.forced = None if live_theme else getattr(theme, "forced", None)
+        theme.apply(self.forced, self.library)
         self.records = {}
         self.worker = self.detail = self.folder = None
         self.section = 0
@@ -139,6 +147,7 @@ class Dashboard(QMainWindow):
         if live_theme:
             self.watch.start()
         self.build()
+        self.search.setFocus()
         self.corner = LicenseTarget(self)
         for key, callback in (
             ("Ctrl+K", self.focus_search),
@@ -150,61 +159,120 @@ class Dashboard(QMainWindow):
         ):
             QShortcut(key, self, activated=callback)
         self.refresh()
-        self.native_style()
-
-    def native_style(self):
-        if sys.platform == "win32":
-            import ctypes
-            from ctypes import wintypes
-
-            # Standard non-extended frame preserves native client hit testing.
-            handle = wintypes.HWND(int(self.winId()))
-            for key, number in (
-                (20, int(theme.dark and not theme.high)),
-                (38, 2 if theme.effects and not theme.high else 1),
-            ):
-                value = ctypes.c_int(number)
-                ctypes.windll.dwmapi.DwmSetWindowAttribute(handle, key, ctypes.byref(value), 4)
+        theme.native_style(self)
 
     def theme_changed(self):
-        if system_colors() == theme.signature:
+        if system_colors() != theme.signature:
+            self.apply_appearance()
+
+    def toggle_mode(self):
+        if theme.high:
             return
-        path = self.detail.item.path if self.detail else None
-        text = self.search.text()
-        theme.apply()
-        self.detail = None
-        self.build()
-        self.search.setText(text)
-        self.render()
-        if path:
-            self.show_project(path)
-        self.corner.raise_()
-        self.native_style()
+        try:
+            self.library.select("light" if theme.dark else "dark")
+        except ValueError as error:
+            message(self, "Appearance unavailable", str(error))
+            return
+        self.apply_appearance()
+
+    def show_themes(self):
+        picker = ThemePicker(self)
+        picker.exec()
+        picker.deleteLater()
+        self.palette_button.setFocus()
+
+    def sync_appearance(self):
+        self.mode_button.setEnabled(not theme.high)
+        self.mode_button.setProperty("glyph", "moon" if theme.dark else "sun")
+        tip = (
+            "High contrast is active"
+            if theme.high
+            else ("Dark mode · Switch to light" if theme.dark else "Light mode · Switch to dark")
+        )
+        self.mode_button.setToolTip(tip)
+        self.mode_button.setAccessibleName(tip)
+        paint_icon(self.mode_button)
+        self.search_icon.setIcon(icon("search", theme.placeholder))
+
+    def apply_appearance(self):
+        # Recolor in place to keep focus, search selection, scroll and gallery position.
+        previous = theme.scale, theme.font
+        theme.apply(self.forced, self.library)
+        if previous != (theme.scale, theme.font):
+            path = self.detail.item.path if self.detail else None
+            index = self.detail.index if self.detail else 0
+            text = self.search.text()
+            pos = (
+                self.stack.currentWidget().verticalScrollBar().value()
+                if path
+                else self.scroller.verticalScrollBar().value()
+            )
+            status = self.status.text()
+            self.detail = None
+            self.build()
+            self.status.setText(status)
+            self.reload.setEnabled(not self.worker)
+            self.search.blockSignals(True)
+            self.search.setText(text)
+            self.search.blockSignals(False)
+            self.render()
+            if path:
+                self.show_project(path)
+                if index and self.detail:
+                    self.detail.show_image(index)
+            (self.detail or self.scroller).verticalScrollBar().setValue(pos)
+            self.corner.raise_()
+        self.sync_appearance()
+        self.appearance_changed.emit()
 
     def build(self):
         main = QWidget(objectName="base")
         self.setCentralWidget(main)
         layout = box(main, True)
         bar = QFrame(objectName="bar")
-        header = box(bar, gap=10)
+        header = self.header = QGridLayout(bar)
+        header.setSpacing(10)
         header.setContentsMargins(21, 13, 21, 13)
+        group = box(gap=10)
         brand = label("")
         brand.setPixmap(self.windowIcon().pixmap(QSize(31, 31)))
-        header.addWidget(brand)
-        header.addWidget(label(APP_NAME, "brand"))
-        header.addStretch()
+        brand.setFixedWidth(31)
+        group.addWidget(brand)
+        group.addWidget(label(APP_NAME, "brand"))
+        pair = box(gap=3)
+        self.mode_button = button("", "moon", self.toggle_mode, role="appearance", size=20)
+        self.palette_button = button(
+            "", "palette", self.show_themes, "Color themes and System Default", "appearance", 20
+        )
+        self.palette_button.setAccessibleName("Color themes")
+        for b in (self.mode_button, self.palette_button):
+            b.setFixedSize(round(35 * theme.scale), round(35 * theme.scale))
+            b.setIconSize(QSize(20, 20) * theme.scale)
+            pair.addWidget(b)
+        group.addLayout(pair)
+        group.addStretch()
+        header.addLayout(group, 0, 0)
+        header.setColumnStretch(1, 1)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search projects, branches, tasks…    Ctrl+K")
         self.search.setAccessibleName("Search projects")
-        self.search.addAction(icon("search", theme.muted), QLineEdit.ActionPosition.LeadingPosition)
+        self.search_icon = self.search.addAction(
+            icon("search", theme.placeholder), QLineEdit.ActionPosition.LeadingPosition
+        )
         self.search.setClearButtonEnabled(True)
         self.search.setMaximumWidth(round(390 * theme.scale))
         self.search.setMinimumWidth(140)
         self.search.textChanged.connect(self.search_changed)
         self.search.returnPressed.connect(self.first_result)
-        header.addWidget(self.search, 3)
         self.reload = button("Refresh", "refresh", self.refresh, "Scan again (F5)")
-        header.addWidget(self.reload)
+        self.search_group = QWidget()
+        tools = box(self.search_group, gap=10)
+        tools.addStretch(1)
+        tools.addWidget(self.search, 3)
+        tools.addWidget(self.reload)
+        self.header_wrapped = None
+        self.arrange_header()
+        self.sync_appearance()
         layout.addWidget(bar)
         body = box()
         layout.addLayout(body, 1)
@@ -251,26 +319,31 @@ class Dashboard(QMainWindow):
         home = QWidget(objectName="base")
         self.stack.addWidget(home)
         page = box(home, True, gap=2)
-        top = box(gap=8)
+        top = self.project_header = box(gap=8)
         top.setContentsMargins(22, 20, 22, 16)
+        caption = box(gap=8)
         self.title = label("", "title")
         self.title.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         self.total = label("", "count")
-        top.addWidget(self.title)
-        top.addWidget(self.total)
-        top.addStretch()
+        caption.addWidget(self.title)
+        caption.addWidget(self.total)
+        caption.addStretch()
+        top.addLayout(caption, 1)
+        controls = self.view_controls = box(gap=8)
+        controls.addStretch()
+        top.addLayout(controls)
         self.sort = QComboBox()
         self.sort.setAccessibleName("Sort projects by")
         self.sort.addItems(SORTS)
         self.sort.setCurrentText(self.prefs.sort)
         self.sort.currentTextChanged.connect(self.sort_changed)
-        top.addWidget(self.sort)
+        controls.addWidget(self.sort)
         self.views = []
         for idx, name in enumerate(("all", "list")):
             b = button("", name, lambda _, i=idx: self.switch(bool(i)), ("Grid view", "List view")[idx])
             b.setCheckable(True)
             self.views.append(b)
-            top.addWidget(b)
+            controls.addWidget(b)
         page.addLayout(top)
         self.alert = button("Scan notes", "", self.notes)
         self.alert.hide()
@@ -392,7 +465,7 @@ class Dashboard(QMainWindow):
             self.worker.stop.set()
             return
         load_image.cache_clear()
-        self.warnings = [self.prefs.warning] if self.prefs.warning else []
+        self.warnings = [note for note in (self.prefs.warning, self.library.warning) if note]
         self.worker = Scan(self.prefs.roots.copy(), self.prefs.selected.copy())
         self.worker.initial.connect(self.receive)
         self.worker.updated.connect(self.update_item)
@@ -447,7 +520,18 @@ class Dashboard(QMainWindow):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if hasattr(self, "grid"):
+            self.arrange_header()
             self.debounce.start()
+
+    def arrange_header(self):
+        wrapped = self.width() < round(710 * theme.scale)
+        if wrapped == self.header_wrapped:
+            return
+        self.header_wrapped = wrapped
+        row = int(wrapped)
+        self.header.addWidget(self.search_group, row, 0 if wrapped else 1, 1, 2 if wrapped else 1)
+        self.search_group.layout().setStretch(0, 0 if wrapped else 1)
+        self.search.setMaximumWidth(16777215 if wrapped else round(390 * theme.scale))
 
     def page_to(self, number):
         self.page = number
@@ -459,13 +543,22 @@ class Dashboard(QMainWindow):
         self.debounce.stop()
         pos = self.scroller.verticalScrollBar().value()
         matches = self.results()
-        self.title.setText(
-            (self.folder.name or str(self.folder)) if self.folder else FILTERS[self.section]
-        )
-        self.title.setMaximumWidth(
-            max(135, self.width() - self.sidebar.width() - round(360 * theme.scale))
-        )
         self.total.setText(str(len(matches)))
+        self.title.ensurePolished()
+        self.total.ensurePolished()
+        title = (self.folder.name or str(self.folder)) if self.folder else FILTERS[self.section]
+        available = self.width() - self.sidebar.width() - 44
+        tools = self.view_controls.sizeHint().width() + 8
+        space = available - self.total.sizeHint().width() - 12
+        wrap = space - tools < round(190 * theme.scale)
+        direction = QBoxLayout.Direction
+        self.project_header.setDirection(direction.TopToBottom if wrap else direction.LeftToRight)
+        self.title.setAccessibleName(title)
+        self.title.setText(
+            self.title.fontMetrics().elidedText(
+                title, Qt.TextElideMode.ElideRight, max(40, space if wrap else space - tools)
+            )
+        )
         self.alert.setVisible(bool(self.warnings))
         for i, b in enumerate(self.tabs):
             b.setChecked(i == self.section and self.folder is None)
@@ -676,7 +769,7 @@ def main():
     app = QApplication([sys.argv[0]])
     app.setApplicationName(APP_NAME)
     app.setOrganizationName("JramJAM")
-    theme.apply()
+    app.installEventFilter(theme)
     window = Dashboard()
     window.show()
     return app.exec()

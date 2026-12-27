@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QFontMetrics, QTextLayout
 from PySide6.QtWidgets import (
     QApplication,
@@ -17,16 +17,16 @@ from PySide6.QtWidgets import (
 from .catalog import date_label
 from .models import Project
 from .preview import Gallery, Preview
-from .theme import box, button, icon, label, paint_icon, theme
+from .theme import box, button, label, paint_icon, theme
 
 
 def state(git):
     return {
-        "none": ("No Git", theme.muted),
-        "unknown": ("Unavailable", theme.muted),
-        "clean": ("Clean", theme.green),
-        "changes": ("Changes", theme.gold),
-        "pending": ("Checking", theme.muted),
+        "none": ("No Git", "muted"),
+        "unknown": ("Unavailable", "muted"),
+        "clean": ("Clean", "green"),
+        "changes": ("Changes", "gold"),
+        "pending": ("Checking", "muted"),
     }[git.state]
 
 
@@ -66,16 +66,17 @@ class Excerpt(QLabel):
         self.setText("\n".join(parts))
 
 
-def indicator(key, text, color=None, tip=""):
-    color = color or theme.muted
+def indicator(key, text, color="muted", tip=""):
     w = QWidget()
     row = box(w, gap=5)
     image = label("")
-    s = max(14, theme.font + 1)
-    image.setPixmap(icon(key, color).pixmap(QSize(s, s)))
+    image.setProperty("indicator", key)
+    image.setProperty("tone", color)
+    theme.paint_indicator(image)
     row.addWidget(image)
     info = label(text, "small")
-    info.setStyleSheet(f"color: {color}")
+    info.setProperty("tone", color)
+    theme.paint_indicator(info)
     row.addWidget(info)
     if tip:
         w.setToolTip(tip)

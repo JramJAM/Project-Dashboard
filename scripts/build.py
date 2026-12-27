@@ -124,7 +124,9 @@ def freeze(stage: Path) -> Path:
 
 
 def add_resources(app: Path) -> None:
-    screenshots = [ROOT / "docs/screenshots" / name for name in ("overview.png", "details.png")]
+    screenshots = [
+        ROOT / "docs/screenshots" / name for name in ("overview.png", "details.png", "themes.png")
+    ]
     for source in [
         ROOT / "assets/dashboard.svg",
         ROOT / "README.md",

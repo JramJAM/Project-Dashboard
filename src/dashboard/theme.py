@@ -4,12 +4,24 @@ import ctypes
 import sys
 from functools import lru_cache
 
-from PySide6.QtCore import QByteArray, QSize, Qt
+from PySide6.QtCore import QByteArray, QEvent, QObject, QSize, Qt
 from PySide6.QtGui import QColor, QFontMetrics, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QPushButton,
+    QVBoxLayout,
+)
 
 PATHS = {
+    "sun": "M12 6.4a5.6 5.6 0 1 0 .01 0 M12 1v2.5 M12 20.5V23 M1 12h2.5 M20.5 12H23 M4.2 4.2 6 6 M18 18l1.8 1.8 M4.2 19.8 6 18 M18 6l1.8-1.8",
+    "moon": "M12 2a10 10 0 1 0 10 11.2A7.6 7.6 0 0 1 12 2Z",
+    "palette": "M12 2C6.3 2 1.8 6.6 1.8 12.1S6.5 22 12 22c2.2 0 3.2-1.8 2-3.7-.9-1.5-.3-2.8 1.6-2.8H18c2.9 0 4.3-1.9 4.3-4.5C22.3 6 17.4 2 12 2Z",
+    "check": "M3 12l6 6L21 6",
     "all": "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
     "star": "M12 2l3 6.3 7 1-5.1 5 1.3 7-6.2-3.4-6.2 3.4 1.3-7-5.1-5 7-1Z",
     "git": "M6 3a3 3 0 1 0 .01 0 M6 15a3 3 0 1 0 .01 0 M18 4a3 3 0 1 0 .01 0 M6 9v6 M18 10c0 6-12 2-12 7",
@@ -36,6 +48,15 @@ PATHS = {
 @lru_cache(maxsize=256)
 def icon(key, color, filled=False):
     svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="{color if filled else "none"}" stroke="{color}" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="{PATHS[key]}"/></svg>'
+    if key == "palette":
+        svg = svg.replace(
+            "</svg>",
+            "".join(
+                f'<circle cx="{x}" cy="{y}" r="1.5" fill="{color}"/>'
+                for x, y in ((6, 11.2), (9, 7.1), (13.6, 6.3), (17.8, 9.3))
+            )
+            + "</svg>",
+        )
     img = QPixmap(72, 72)
     img.fill(Qt.GlobalColor.transparent)
     p = QPainter(img)
@@ -75,6 +96,9 @@ def button(text, key, callback, tip="", role="", size=17):
         w.setToolTip(tip)
     if callback:
         w.clicked.connect(callback)
+    if key:
+        w.pressed.connect(theme.update_button)
+        w.released.connect(theme.update_button)
     paint_icon(w)
     return w
 
@@ -84,13 +108,27 @@ def paint_icon(w):
     if not key:
         return
     selected = w.isChecked()
-    c = theme.ink
-    if w.objectName() == "primary":
+    role = w.objectName()
+    c = theme.button_text
+    if not w.isEnabled():
+        c = theme.disabled
+    elif selected and key != "star":
+        c = theme.selected_text
+    elif role == "primary":
         c = theme.on
-    elif selected:
-        c = theme.gold if key == "star" else theme.accent
-    elif w.property("square") or w.objectName() == "nav":
+    elif selected and key == "star":
+        c = theme.gold
+    elif role in ("flat", "nav"):
         c = theme.muted
+    elif role == "appearance":
+        c = theme.ink
+    elif w.property("square") and not theme.custom:
+        c = theme.muted
+    if w.isEnabled() and not selected:
+        if w.isDown():
+            c = theme.pressed_text
+        elif theme.custom and w.underMouse():
+            c = theme.hover_text
     w.setIcon(icon(key, c, selected and key == "star" or key == "play"))
 
 
@@ -120,6 +158,18 @@ def readable(color, bg):
         if contrast(trial, bg) >= 4.5:
             return trial
     return other
+
+
+def foreground(palette, role, fill):
+    """Use the export unchanged where possible and adapt only rendered colors."""
+    if contrast(palette[role], fill) >= 4.5:
+        return palette[role]
+    best = max(palette.swatches, key=lambda c: contrast(c, fill))
+    return (
+        best
+        if contrast(best, fill) >= 4.5
+        else max(("#000000", "#ffffff"), key=lambda c: contrast(c, fill))
+    )
 
 
 def system_colors():
@@ -161,13 +211,47 @@ def system_colors():
     )
 
 
-class Theme:
-    def apply(self, force_dark=None):
+class Theme(QObject):
+    def update_button(self):
+        paint_icon(self.sender())
+
+    def eventFilter(self, widget, event):
+        kind = event.type()
+        if kind == QEvent.Type.Show and isinstance(widget, QDialog):
+            self.native_style(widget)
+        elif kind in (
+            QEvent.Type.HoverEnter,
+            QEvent.Type.HoverLeave,
+            QEvent.Type.EnabledChange,
+        ) and isinstance(widget, QPushButton):
+            paint_icon(widget)
+        return False
+
+    def native_style(self, window):
+        if sys.platform != "win32":
+            return
+        from ctypes import wintypes
+
+        # Keep standard client hit testing. Custom color themes use opaque surfaces.
+        handle = wintypes.HWND(int(window.winId()))
+        for key, number in (
+            (20, int(self.dark and not self.high)),
+            (38, 2 if self.effects and not self.high and not self.custom else 1),
+        ):
+            value = ctypes.c_int(number)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(handle, key, ctypes.byref(value), 4)
+
+    def apply(self, force_dark=None, library=None):
         app = QApplication.instance()
+        self.forced = force_dark
         self.signature = system_colors()
         dark, accent, high, scale, effects, background, text = self.signature
         if force_dark is not None:
             dark, high, scale, accent = force_dark, False, 1, "#62b3ff"
+        custom = library.current if library and not high else None
+        if not high and library and library.selected != "system":
+            dark = custom.dark if custom else library.selected == "dark"
+        self.custom = custom
         self.dark, self.high, self.scale, self.effects = dark, high, scale, effects
         if high:
             self.bg = self.panel = self.card = self.field = background
@@ -185,12 +269,84 @@ class Theme:
         self.soft = mix(self.panel, self.accent, 0.15 if dark else 0.11) if not high else self.bg
         self.gold = self.ink if high else ("#ffc365" if dark else "#935000")
         self.green = self.ink if high else ("#5cdbad" if dark else "#087554")
+        self.action, self.focus = self.accent, self.accent
+        self.nav_focus = self.focus
+        self.canvas = self.field
+        self.selected_text = readable(self.accent, self.soft)
+        self.control, self.button_text = self.card, self.ink
+        self.control_border = self.input_border = self.line
+        self.input_text, self.placeholder = self.ink, self.muted
+        self.hover_text, self.pressed_text = self.ink, self.ink
+        self.pressed = self.hover
+        self.disabled = self.muted
+        self.popup, self.popup_text = self.card, self.ink
+        self.nav_text = self.ink
+        if custom:
+            self.apply_palette(custom)
         self.font = max(round(13 * scale), QFontMetrics(app.font()).height() - 4)
         self.style = self.css()
         app.setStyleSheet(self.style)
         for w in app.allWidgets():
             if isinstance(w, QPushButton):
                 paint_icon(w)
+            elif isinstance(w, QLabel) and w.property("tone"):
+                self.paint_indicator(w)
+            elif isinstance(w, (QDialog, QMainWindow)) and w.isVisible():
+                self.native_style(w)
+
+    def paint_indicator(self, label):
+        color = getattr(self, label.property("tone"))
+        if key := label.property("indicator"):
+            size = max(14, self.font + 1)
+            label.setPixmap(icon(key, color).pixmap(QSize(size, size)))
+        else:
+            label.setStyleSheet(f"color: {color}")
+
+    def apply_palette(self, t):
+        self.card = t["surface"]
+        self.ink = foreground(t, "primaryText", self.card)
+
+        def paper(role):
+            return t[role] if contrast(self.ink, t[role]) >= 4.5 else self.card
+
+        self.bg, self.panel = paper("appBackground"), paper("navigationBackground")
+        self.nav_text = foreground(t, "navigationText", self.panel)
+        self.line = t["decorativeBorder"]
+        self.field, self.control = t["inputBackground"], t["secondaryAction"]
+        self.canvas = t["alternateSurface"]
+        self.input_border, self.control_border = t["inputBorder"], t["controlBorder"]
+        self.input_text = foreground(t, "inputText", self.field)
+        self.placeholder = foreground(t, "placeholder", self.field)
+        self.button_text = foreground(t, "onSecondaryAction", self.control)
+        self.action, self.on = t["primaryAction"], foreground(t, "onPrimaryAction", t["primaryAction"])
+        self.soft, self.selected_text = (
+            t["selectedBackground"],
+            foreground(t, "selectedForeground", t["selectedBackground"]),
+        )
+        self.hover, self.hover_text = (
+            t["primaryHover"],
+            foreground(t, "onPrimaryHover", t["primaryHover"]),
+        )
+        self.pressed, self.pressed_text = (
+            t["primaryPressed"],
+            foreground(t, "onPrimaryPressed", t["primaryPressed"]),
+        )
+        self.popup, self.popup_text = (
+            t["elevatedSurface"],
+            foreground(t, "primaryText", t["elevatedSurface"]),
+        )
+
+        def detail(role, minimum=4.5):
+            return (
+                t[role]
+                if all(contrast(t[role], bg) >= minimum for bg in (self.bg, self.card, self.panel))
+                else self.ink
+            )
+
+        self.accent, self.focus = detail("selectedBorder", 3), detail("focusIndicator", 3)
+        self.nav_focus = detail("navigationFocus", 3)
+        self.muted, self.disabled = detail("secondaryText"), detail("disabledText")
+        self.gold, self.green = detail("warningForeground"), detail("successForeground")
 
     def css(self):
         def px(n):
@@ -213,35 +369,47 @@ class Theme:
         QLabel#muted {{ color: {self.muted}; }}
         QLabel#small, QLabel#count, QLabel#caps {{ color: {self.muted}; font-size: {px(12)}px; }}
         QLabel#caps {{ font-weight: 600; letter-spacing: 1px; font-size: {px(11)}px; }}
-        QLabel#count {{ background: {self.field}; border-radius: 9px; padding: 3px 8px; font-weight: 600; }}
+        QLabel#count {{ background: {self.field}; color: {self.placeholder}; border-radius: 9px; padding: 3px 8px; font-weight: 600; }}
         QPushButton, QLineEdit, QComboBox, QPlainTextEdit, QListWidget {{
-          background: {self.card}; border: 1px solid {self.line}; border-radius: 7px;
-          padding: 0 11px; min-height: {px(32)}px; selection-background-color: {self.accent}; selection-color: {self.on};
+          background: {self.control}; color: {self.button_text}; border: 1px solid {self.control_border}; border-radius: 7px;
+          padding: 0 11px; min-height: {px(32)}px; selection-background-color: {self.action}; selection-color: {self.on};
         }}
-        QLineEdit, QPlainTextEdit, QListWidget {{ background: {self.field}; padding: 2px 10px; }}
+        QLineEdit, QPlainTextEdit, QListWidget, QComboBox {{
+            background: {self.field}; color: {self.input_text}; border-color: {self.input_border};
+            placeholder-text-color: {self.placeholder}; padding: 2px 10px;
+        }}
         QPlainTextEdit {{ padding: 12px; }}
         QListWidget::item {{ padding: 9px 2px; }}
         QComboBox {{ padding-right: 18px; }}
-        QComboBox QAbstractItemView {{ background: {self.card}; color: {self.ink}; selection-background-color: {self.accent}; selection-color: {self.on}; }}
+        QComboBox QAbstractItemView {{ background: {self.popup}; color: {self.popup_text}; selection-background-color: {self.action}; selection-color: {self.on}; }}
         QPushButton {{ font-weight: 500; }}
         QPushButton[square="true"] {{ padding: 0; }}
-        QPushButton#flat, QPushButton#nav, QPushButton#name {{ background: transparent; border-color: transparent; }}
-        QPushButton#nav {{ text-align: left; padding: 0 10px; min-height: {px(37)}px; }}
+        QPushButton#flat, QPushButton#nav, QPushButton#name, QPushButton#appearance {{ background: transparent; color: {self.ink}; border-color: transparent; }}
+        QPushButton#nav {{ color: {self.nav_text}; text-align: left; padding: 0 10px; min-height: {px(37)}px; }}
         QPushButton#name {{ text-align: left; font-size: {px(17)}px; font-weight: 600; padding: 0; }}
-        QPushButton:hover, QPushButton#flat:hover, QPushButton#nav:hover {{ background: {self.hover}; }}
-        QPushButton#name:hover {{ color: {self.accent}; }}
-        QPushButton:checked, QPushButton#nav:checked {{ background: {self.soft}; color: {self.accent}; font-weight: 600; }}
-        QPushButton#primary {{ background: {self.accent}; border-color: {self.accent}; color: {self.on}; font-weight: 600; }}
-        QPushButton#primary:hover {{ background: {mix(self.accent, self.card, 0.12)}; }}
-        QPushButton:disabled {{ color: {self.muted}; }}
-        QPushButton:focus, QPushButton#name:focus, QPushButton#flat:focus, QPushButton#nav:focus, QLineEdit:focus, QComboBox:focus, QListWidget:focus, QPlainTextEdit:focus {{ border: 1px solid {self.accent}; }}
-        QPushButton#primary:focus {{ border: 2px solid {self.ink}; }}
+        QPushButton:hover, QPushButton#flat:hover, QPushButton#nav:hover, QPushButton#appearance:hover {{ background: {self.hover}; color: {self.hover_text}; }}
+        QPushButton#name:hover {{ color: {readable(self.accent, self.card)}; }}
+        QPushButton#primary {{ background: {self.action}; border-color: {self.action}; color: {self.on}; font-weight: 600; }}
+        QPushButton#primary:hover {{ background: {self.hover if self.custom else mix(self.action, self.card, 0.07)}; color: {self.hover_text if self.custom else self.on}; }}
+        QPushButton:pressed, QPushButton#primary:pressed, QPushButton#appearance:pressed, QPushButton#nav:pressed, QPushButton#flat:pressed {{ background: {self.pressed}; color: {self.pressed_text}; }}
+        QPushButton:checked, QPushButton#nav:checked {{ background: {self.soft}; color: {self.selected_text}; font-weight: 600; }}
+        QPushButton#nav:hover QLabel#small {{ color: {self.hover_text}; }}
+        QPushButton#nav:pressed QLabel#small {{ color: {self.pressed_text}; }}
+        QPushButton#nav:checked QLabel#small {{ color: {self.selected_text}; }}
+        QPushButton:disabled {{ background: {self.card}; color: {self.disabled}; }}
+        QPushButton:focus, QPushButton#name:focus, QPushButton#flat:focus, QPushButton#nav:focus, QPushButton#appearance:focus, QLineEdit:focus, QComboBox:focus, QListWidget:focus, QPlainTextEdit:focus {{ border: 2px solid {self.focus}; }}
+        QPushButton#primary:focus {{ border: 2px solid {self.on}; }}
+        QPushButton#nav:focus {{ border: 2px solid {self.nav_focus}; }}
         QScrollArea {{ border: 0; }}
         QScrollBar:vertical {{ background: transparent; width: 12px; margin: 0; }}
         QScrollBar::handle:vertical {{ background: {mix(self.muted, self.bg, 0.45)}; min-height: 32px; border-radius: 4px; margin: 0 2px; }}
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
         QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
-        QToolTip {{ background: {self.card}; color: {self.ink}; border: 1px solid {self.line}; padding: 5px; }}
+        QToolTip, QMenu {{ background: {self.popup}; color: {self.popup_text}; border: 1px solid {self.control_border}; padding: 5px; }}
+        QMenu::item:selected {{ background: {self.soft}; color: {self.selected_text}; }}
+        QPushButton#choice {{ background: {self.card}; border: 1px solid {self.line}; border-radius: 9px; padding: 0; }}
+        QPushButton#choice:checked {{ border: 2px solid {self.accent}; }}
+        QPushButton#choice:hover, QPushButton#choice:focus {{ border: 2px solid {self.focus}; }}
         """
 
 

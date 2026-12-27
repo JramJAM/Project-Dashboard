@@ -27,6 +27,20 @@ Removing a folder from the list only stops scanning it. Your projects stay where
 - Choose **Refresh** or press **F5** after changing your files, building an app or fetching Git updates.
 - Press **Ctrl+Q** to close the dashboard. If a scan is running, the dashboard waits for the active checks to stop.
 
+### Change the appearance
+
+The two buttons beside **JAM Project Dashboard** are at the top left. The **sun** means light mode and the **moon** means dark mode. Select that button to switch to the opposite standard mode, even when you are using a custom theme. Choose the **palette** and then **System Default** to follow your desktop again.
+
+The palette starts with **System Default**. To add colors of your own, use a version 2 JSON theme or collection exported from JAM Theme Builder.
+
+1. Open the **palette**, choose **Add/remove themes**, then **Add themes…** and select one or more JSON files.
+2. Choose **Back**. Select a preview to apply its colors immediately. You can also use the arrow keys to try themes.
+3. Choose **Done** when you are happy with the colors. The dashboard remembers your selection and keeps local copies of the imported themes.
+
+![Color themes showing System Default and four example imports with five swatches each. Tidepool is selected.](docs/screenshots/themes.png)
+
+To remove a copy, choose **Add/remove themes**, **Remove** and **Confirm remove**. Removing the active theme returns you to **System Default**. Your original files stay intact.
+
 ### Review a project
 
 ![Project details for a sample monitor with a screenshot, latest Git commit, modified file count and three open tasks with sources](docs/screenshots/details.png)
@@ -67,6 +81,8 @@ Keep the lowercase `app` folder beside the launcher. It contains the program's s
 | A project is missing | Check **Manage folders**, clear the search and select **All projects**. Add the project folder directly. The scan looks up to four levels deep for Git, a README, common project files or recognized starting files. It skips linked folders, build output and dependency folders. |
 | A scan looks incomplete | Open **Scan notes** if shown and read the notes on the project. A scan can find up to 500 projects. Very large folders and files are checked only in part. Try a smaller folder. |
 | A preview is missing | Check the image opens locally. Use a PNG, JPEG or WebP file of at most 16 MiB and 22 million pixels. The dashboard keeps up to 12 previews per project. |
+| A theme is missing | Check that the file is a JAM version 2 JSON export of at most 2 MiB. The dashboard skips themes already in your library and stores up to 256 themes. The pictured examples are sample imports. |
+| The sun or moon is unavailable | Windows contrast themes take priority. When you leave high contrast, the dashboard restores your choice. |
 | Git is unavailable or looks different | Refresh and check the repository in your Git app. A slow query, unusual repository layout or external configuration can prevent a check. Personal Git settings and filters may give different results in other tools. |
 | A launch fails | Check the file still exists inside the project and matches this operating system. Choose it again in **Launch settings**. Scripts, shortcuts, symbolic links and junctions are unsupported. |
 | The app will not open | Restore the complete matching `app` folder beside the launcher. On Linux, check execute permission and your desktop's Qt runtime requirements. |
