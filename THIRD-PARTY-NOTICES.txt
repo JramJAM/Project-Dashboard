@@ -1,0 +1,45 @@
+JAM Project Dashboard
+
+The portable application includes software from the projects listed below.
+Each component retains its own copyright and license. The application license
+applies to the original dashboard code. Look in app/licenses for the notices
+and license files collected from the installed dependencies during packaging.
+
+Python
+Python Software Foundation and contributors
+https://www.python.org/downloads/source/
+https://docs.python.org/3/license.html
+
+Qt, PySide6 Essentials and Shiboken6
+The Qt Company and contributors
+The dashboard uses the dynamically linked Qt libraries and Qt for Python
+bindings under the GNU Lesser General Public License, version 3. You may
+replace these libraries with compatible modified versions and reverse
+engineer the application to debug modifications to those libraries.
+https://download.qt.io/archive/qt/
+https://download.qt.io/official_releases/QtForPython/
+https://doc.qt.io/qt-6/licenses-used-in-qt.html
+https://www.gnu.org/licenses/lgpl-3.0.txt
+https://www.gnu.org/licenses/gpl-3.0.txt
+
+pygit2 and libgit2
+The pygit2 and libgit2 contributors
+GNU General Public License, version 2, with linking exceptions
+https://github.com/libgit2/pygit2
+https://github.com/libgit2/libgit2
+
+CFFI and pycparser
+The CFFI and pycparser contributors
+https://github.com/python-cffi/cffi
+https://github.com/eliben/pycparser
+
+PyInstaller bootloader
+PyInstaller Development Team and contributors
+GNU General Public License with the PyInstaller bootloader exception
+https://github.com/pyinstaller/pyinstaller
+
+Linux desktop libraries
+When present, XCB and XKB components retain their own licenses and notices.
+See app/licenses for the corresponding package notices collected on Ubuntu.
+https://xcb.freedesktop.org/
+https://xkbcommon.org/

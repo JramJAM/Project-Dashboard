@@ -1,0 +1,353 @@
+"""Project surfaces. All fields from scanned folders use plain text."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QFontMetrics, QTextLayout
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QGridLayout,
+    QLabel,
+    QScrollArea,
+    QSizePolicy,
+    QWidget,
+)
+
+from .catalog import date_label
+from .models import Project
+from .preview import Gallery, Preview
+from .theme import box, button, icon, label, paint_icon, theme
+
+
+def state(git):
+    return {
+        "none": ("No Git", theme.muted),
+        "unknown": ("Unavailable", theme.muted),
+        "clean": ("Clean", theme.green),
+        "changes": ("Changes", theme.gold),
+        "pending": ("Checking", theme.muted),
+    }[git.state]
+
+
+class Excerpt(QLabel):
+    def __init__(self, text, lines=1, muted=True):
+        super().__init__(objectName="muted" if muted else "")
+        self.source = " ".join(text.split())
+        self.lines = lines
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setFixedHeight((theme.font + 6) * lines + 2)
+        self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.setAccessibleName(self.source)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        layout = QTextLayout(self.source, self.font())
+        layout.beginLayout()
+        index = 0
+        parts = []
+        for _ in range(self.lines - 1):
+            line = layout.createLine()
+            if not line.isValid():
+                break
+            line.setLineWidth(self.width())
+            end = index + line.textLength()
+            if line.naturalTextWidth() > self.width():
+                break
+            parts.append(self.source[index:end].strip())
+            index = end
+        layout.endLayout()
+        last = self.fontMetrics().elidedText(
+            self.source[index:], Qt.TextElideMode.ElideRight, self.width()
+        )
+        if last:
+            parts.append(last)
+        self.setText("\n".join(parts))
+
+
+def indicator(key, text, color=None, tip=""):
+    color = color or theme.muted
+    w = QWidget()
+    row = box(w, gap=5)
+    image = label("")
+    s = max(14, theme.font + 1)
+    image.setPixmap(icon(key, color).pixmap(QSize(s, s)))
+    row.addWidget(image)
+    info = label(text, "small")
+    info.setStyleSheet(f"color: {color}")
+    row.addWidget(info)
+    if tip:
+        w.setToolTip(tip)
+    return w
+
+
+def favorite(owner, item):
+    b = button("", "star", None, "Favorite " + item.details.name, "flat", 18)
+    b.setCheckable(True)
+    b.setChecked(item.path in owner.prefs.stars)
+    paint_icon(b)
+    b.clicked.connect(lambda checked: (paint_icon(b), owner.favorite(item.path, checked)))
+    return b
+
+
+def actions(owner, item, layout, compact=False):
+    layout.addWidget(
+        button(
+            "" if compact else "Folder", "folder", lambda: owner.open_folder(item), "Open project folder"
+        )
+    )
+    target = owner.prefs.target(item)
+    layout.addWidget(
+        button(
+            "Launch" if target else "Set up",
+            "play" if target else "add",
+            lambda: owner.launch(item),
+            "Review launch" if target else "Choose a local program",
+            "primary" if target else "",
+            15,
+        )
+    )
+
+
+def stats(item):
+    row = box(gap=14)
+    status, color = state(item.git)
+    row.addWidget(indicator("git", status, color))
+    count = len(item.details.issues)
+    row.addWidget(indicator("tasks", f"{count} task" + ("" if count == 1 else "s")))
+    row.addStretch()
+    row.addWidget(indicator("time", date_label(item.activity), tip=date_label(item.activity, True)))
+    return row
+
+
+class Tile(QFrame):
+    def __init__(self, owner, item: Project, compact):
+        super().__init__(objectName="tile")
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.item = item
+        self.compact = compact
+        self.owner = owner
+        d = item.details
+        outer = box(self, not compact, 10, 9 if not compact else 16)
+        self.preview = Preview(item, self.open)
+        if compact:
+            self.preview.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            self.preview.setFixedSize(148, 102)
+        else:
+            self.preview.setFixedHeight(round(159 * theme.scale))
+        outer.addWidget(self.preview)
+        body = box(vertical=True, gap=4)
+        if not compact:
+            body.setContentsMargins(6, 0, 6, 5)
+        outer.addLayout(body, 1)
+        row = box(gap=5)
+        self.name = button("", "", self.open, "View " + d.name, "name")
+        self.name.setProperty("square", False)
+        self.name.setMinimumWidth(0)
+        self.name.setMaximumWidth(16777215)
+        self.name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        row.addWidget(self.name, 1)
+        row.addWidget(favorite(owner, item))
+        body.addLayout(row)
+        body.addWidget(Excerpt(d.description or "No README description found.", 1 if compact else 2))
+        body.addSpacing(4)
+        body.addLayout(stats(item))
+        controls = box(gap=7)
+        if not compact:
+            body.addSpacing(7)
+            controls.addWidget(Excerpt(d.stack), 1, Qt.AlignmentFlag.AlignVCenter)
+        actions(owner, item, controls, True)
+        (outer if compact else body).addLayout(controls)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAccessibleName(d.name)
+
+    def open(self):
+        self.owner.show_project(self.item.path)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.name.setText(
+            QFontMetrics(self.name.font())
+            .elidedText(
+                self.item.details.name, Qt.TextElideMode.ElideRight, max(40, self.name.width() - 5)
+            )
+            .replace("&", "&&")
+        )
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(
+            event.position().toPoint()
+        ):
+            self.open()
+        else:
+            super().mouseReleaseEvent(event)
+
+
+def section(title):
+    frame = QFrame(objectName="panel")
+    layout = box(frame, True, 18, 11)
+    layout.addWidget(label(title, "sub"))
+    return frame, layout
+
+
+def divider():
+    return QFrame(objectName="divider")
+
+
+def selectable(text, role="muted"):
+    w = label(text, role, True)
+    w.setTextInteractionFlags(
+        Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard
+    )
+    w.setMinimumWidth(0)
+    w.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+    return w
+
+
+class Detail(QScrollArea):
+    def __init__(self, owner, item):
+        super().__init__()
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.owner, self.item = owner, item
+        self.index = 0
+        d, git = item.details, item.git
+        content = QWidget(objectName="base")
+        self.setWidget(content)
+        layout = box(content, True, 22, 16)
+        line = box(gap=8)
+        line.addWidget(button("Back", "back", owner.back, "Back to projects (Esc)"))
+        line.addStretch()
+        line.addWidget(favorite(owner, item))
+        actions(owner, item, line)
+        line.addWidget(button("", "settings", lambda: owner.configure(item), "Launch settings"))
+        layout.addLayout(line)
+        layout.addWidget(selectable(d.name, "title"))
+        if item.unavailable and owner.prefs.selected.get(item.path) == item.unavailable:
+            layout.addWidget(
+                label("Your saved launcher is unavailable. Check Launch settings.", "muted", True)
+            )
+        self.grid = QGridLayout()
+        self.grid.setSpacing(16)
+        layout.addLayout(self.grid)
+        self.left = QWidget()
+        left = box(self.left, True, gap=16)
+        self.right = QWidget()
+        right = box(self.right, True, gap=16)
+        self.preview = Preview(item, self.expand if d.images else None, True)
+        self.preview.setFixedHeight(300)
+        left.addWidget(self.preview)
+        if d.images:
+            row = box(gap=6)
+            self.caption = label("", "muted")
+            self.caption.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            row.addWidget(self.caption, 1)
+            if len(d.images) > 1:
+                row.addWidget(button("", "prev", lambda: self.show_image(-1), "Previous screenshot"))
+                row.addWidget(button("", "next", lambda: self.show_image(1), "Next screenshot"))
+            row.addWidget(button("", "expand", self.expand, "Enlarge screenshot"))
+            left.addLayout(row)
+            self.show_image(0)
+
+        frame, info = section("About")
+        info.addWidget(selectable(d.description or "No README description found.", ""))
+        info.addWidget(divider())
+        info.addWidget(label("PROJECT FOLDER", "caps"))
+        path = box(gap=8)
+        root = next((root for root in owner.prefs.roots if item.path.is_relative_to(root)), item.path)
+        relative = item.path.relative_to(root.parent)
+        path.addWidget(selectable(str(relative)), 1)
+        path.addWidget(
+            button(
+                "",
+                "copy",
+                lambda: QApplication.clipboard().setText(str(item.path)),
+                "Copy project path",
+                "flat",
+            )
+        )
+        info.addLayout(path)
+        info.addWidget(label("LAST FILE ACTIVITY", "caps"))
+        info.addWidget(
+            selectable(
+                date_label(d.edited, True) + ("   ·   " + d.activity_file if d.activity_file else "")
+            )
+        )
+        info.addWidget(label("PRIMARY LANGUAGE", "caps"))
+        info.addWidget(label(d.stack, "muted"))
+        left.addWidget(frame)
+        left.addStretch()
+
+        frame, source = section("Git status")
+        status, color = state(git)
+        line = box(gap=8)
+        line.addWidget(indicator("git", status, color))
+        line.addWidget(selectable(git.branch, ""), 1)
+        source.addLayout(line)
+        if git.state in ("changes", "clean"):
+            if git.state == "changes":
+                source.addWidget(
+                    label(
+                        f"{git.staged} staged    {git.modified} modified    {git.untracked} untracked    {git.conflicts} conflicts",
+                        "muted",
+                        True,
+                    )
+                )
+            if git.commit:
+                source.addWidget(divider())
+                source.addWidget(selectable(git.summary, ""))
+                source.addWidget(selectable(f"{git.commit}    ·    {date_label(git.committed, True)}"))
+                source.addWidget(
+                    selectable(
+                        f"{git.upstream}   ·   {git.ahead} ahead, {git.behind} behind (local refs)"
+                        if git.upstream
+                        else "No upstream comparison"
+                    )
+                )
+        if git.state == "none":
+            source.addWidget(label("No Git working tree found in this folder.", "muted", True))
+        if git.note:
+            source.addWidget(label(git.note, "muted", True))
+        right.addWidget(frame)
+        frame, tasks = section(f"Open tasks   ·   {len(d.issues)}")
+        if not d.issues:
+            tasks.addWidget(
+                label(
+                    "No open checklist items, TODOs or FIXMEs found in the files checked.", "muted", True
+                )
+            )
+        for i, issue in enumerate(d.issues):
+            if i:
+                tasks.addWidget(divider())
+            tasks.addWidget(selectable(issue.text, ""))
+            tasks.addWidget(selectable(f"{issue.kind}   ·   {issue.file}:{issue.line}", "small"))
+        right.addWidget(frame)
+        if d.notes:
+            right.addWidget(label(" ".join(d.notes), "muted", True))
+        right.addStretch()
+        self.wide = None
+        self.arrange()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.arrange()
+
+    def arrange(self):
+        wide = self.viewport().width() >= 765 * theme.scale
+        if self.wide == wide:
+            return
+        self.wide = wide
+        self.grid.addWidget(self.left, 0, 0)
+        self.grid.addWidget(self.right, 0 if wide else 1, 1 if wide else 0)
+        self.grid.setColumnStretch(0, 6)
+        self.grid.setColumnStretch(1, 5 if wide else 0)
+
+    def show_image(self, change):
+        images = self.item.details.images
+        self.index = (self.index + change) % len(images)
+        self.preview.choose(self.index)
+        self.caption.setText(f"{self.index + 1} of {len(images)}     {images[self.index].name}")
+
+    def expand(self):
+        Gallery(self.owner, self.item, self.index).exec()

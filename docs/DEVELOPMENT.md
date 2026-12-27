@@ -1,0 +1,44 @@
+# Developing JAM Project Dashboard
+
+Use a clean checkout and Python 3.12 or newer with pip and venv. The native dependencies need matching wheels for your platform. The tested environments use 64-bit Windows with Python 3.12 and Ubuntu 26.04 with Python 3.14. Run commands from the repository root. A Git command-line installation is useful for development. The dashboard itself uses pygit2.
+
+## Windows PowerShell
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
+$env:PYTHONPATH = "src"
+.\.venv\Scripts\python.exe -m unittest discover -s tests
+.\.venv\Scripts\ruff.exe check src scripts tests
+.\.venv\Scripts\python.exe src\main.py
+.\.venv\Scripts\python.exe scripts\build.py
+.\.venv\Scripts\python.exe scripts\check_windows.py "dist\windows\JAM Project Dashboard\JAM Project Dashboard.exe"
+```
+
+The last command uses a temporary profile on a separate Win32 desktop. It checks client hit testing, modified clicks, dialog ownership and close behavior. It does not switch desktops or send input to the user's desktop.
+
+## Linux
+
+Install Python with venv and the desktop dependencies for the chosen Qt platform plugin. On Ubuntu, the X11 plugin needs the XCB libraries including libxcb-cursor0, xkbcommon-x11 and OpenGL runtime libraries. A headless GUI check can use Xvfb with xauth.
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements-build.txt
+export PYTHONPATH=src
+.venv/bin/python -m unittest discover -s tests
+.venv/bin/ruff check src scripts tests
+.venv/bin/python src/main.py
+.venv/bin/python scripts/build.py
+"dist/linux/JAM Project Dashboard/JAM Project Dashboard"
+```
+
+Build on each target operating system. Use a Linux file system that supports symbolic links and executable modes when copying the Linux build. The build script creates a fresh staging folder, checks the layout, runs the packaged Git reader on a temporary repository, then installs the result under `dist/windows` or `dist/linux`. A previous build is preserved in `build`. The launcher and lowercase `app` folder are a unit. Verify a copy outside the checkout with a disposable account or profile before distributing it.
+
+## Design and testing
+
+- Discovery treats project files as data. It scans at most 60,000 directory entries for up to 500 projects, then at most 10,000 entries and 400 text files per project. It reads up to 256 KiB per text file and 4 MiB in total per project. Code and Markdown extraction stops after the first 100 displayed tasks. The Python scanner uses the language tokenizer. Other languages use comment patterns.
+- Up to three workers read projects at a time. The local Git reader runs in a child process with a four-second timeout. It does not invoke the Git CLI, update remotes or run configured filter commands. Personal configuration and some external Git metadata are skipped.
+- The UI decodes local images on demand. Launcher discovery checks shallow build paths under `dist/windows` or `dist/linux` and the project root. Manual choices must pass the same native binary, containment and link checks. Header validation helps avoid mistakes and does not establish trust.
+- Tests use disposable projects. Do not commit local settings, test outputs, live project data, keys, absolute personal paths, session data or screenshots from a real library. The two manual images are the only previews copied into the build.
+- To refresh the manual images, set `PYTHONPATH` to `src` and run the environment's Python with `scripts/capture.py build/captures`. It creates synthetic repositories and inert program headers, runs the dashboard with a disposable profile in dark mode and captures its widgets. Review both PNG files and their metadata before copying the approved images to `docs/screenshots`. The example artwork belongs to the temporary fixtures.
+- On Windows, check Personalization, text scaling, high contrast and keyboard focus. On Linux, check both X11 and Wayland where available. A virtual display does not test a physical desktop or compositor.
