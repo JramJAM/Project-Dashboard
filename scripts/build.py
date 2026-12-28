@@ -74,6 +74,7 @@ def copy_licenses(destination: Path) -> None:
             "libxcb-image0",
             "libxcb-keysyms1",
             "libxcb-render-util0",
+            "libxcb-shape0",
             "libxcb-util1",
             "libxcb-xkb1",
             "libxkbcommon-x11-0",
