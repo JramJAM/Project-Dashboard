@@ -85,8 +85,9 @@ def desktop():
 @contextmanager
 def launch(exe, name, root, args):
     settings = root / APP / "settings.json"
-    settings.parent.mkdir()
-    settings.write_text('{"roots":[]}', encoding="ascii")
+    settings.parent.mkdir(exist_ok=True)
+    if not settings.exists():
+        settings.write_text('{"roots":[]}', encoding="ascii")
     env = os.environ.copy()
     for key in ("LOCALAPPDATA", "APPDATA", "HOME", "USERPROFILE", "TEMP", "TMP"):
         env[key] = str(root)
@@ -226,14 +227,14 @@ def click(hwnd, x, y, *, shift=False, control=False):
             require(user.SetKeyboardState((c.c_ubyte * 256)()))
 
 
-def check(exe, args=()):
+def check(exe, args=(), *, profile=None):
     if not exe.is_file():
         raise FileNotFoundError(exe)
     require(api(user.SetThreadDpiAwarenessContext, w.HANDLE, w.HANDLE)(-4))  # Per-monitor v2
     with (
         tempfile.TemporaryDirectory() as directory,
         desktop() as name,
-        launch(exe, name, Path(directory), args) as pid,
+        launch(exe, name, profile or Path(directory), args) as pid,
     ):
         main = wait_for(lambda: window(pid, APP), "Dashboard did not open.", 30)
 

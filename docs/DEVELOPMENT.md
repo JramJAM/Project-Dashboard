@@ -34,6 +34,14 @@ export PYTHONPATH=src
 
 Build on each target operating system. Use a Linux file system that supports symbolic links and executable modes when copying the Linux build. The build script creates a fresh staging folder, checks the layout, runs the packaged Git reader on a temporary repository, then installs the result under `dist/windows` or `dist/linux`. A previous build is preserved in `build`. The launcher and lowercase `app` folder are a unit. Verify a copy outside the checkout with a disposable account or profile before distributing it.
 
+## Automated checks and packages
+
+Open Actions → Dashboard → Run workflow to check a development revision. Pull requests to main, pushes to main and the weekly Tuesday run also test and package both platforms. Weekly and manual runs report newer Python pins and action versions in the job summary. Review upgrades before changing pins. A separate Dependabot runner is intentionally avoided so that every job is gated on public repository visibility.
+
+The workflows use standard hosted runners without Actions artifact uploads or remote caches. Development archives expire with the runner. To keep a local archive, run the platform build above, then run `python scripts/package.py` in the same virtual environment (use `xvfb-run -a python scripts/package.py` on headless Linux). Look in `dist/packages`. When replacing a manual image, review its content and metadata before updating its SHA-256 in the package script.
+
+Only a newly pushed YYYYMMDD tag at the main tip starts publication. Use the local publication date after explicit release approval. Both jobs build the tagged revision and stage their tested archives on one draft. The final job checks both downloads, adds SHA256SUMS, publishes and rechecks the public downloads. A failed draft stays available for inspection. A failure after publication needs immediate review. Existing releases and moved tags require manual review for an in-place update. Never delete a tag or unrelated assets to retry.
+
 ## Design and testing
 
 - Discovery treats project files as data. It scans at most 60,000 directory entries for up to 500 projects, then at most 10,000 entries and 400 text files per project. It reads up to 256 KiB per text file and 4 MiB in total per project. Code and Markdown extraction stops after the first 100 displayed tasks. The Python scanner uses the language tokenizer. Other languages use comment patterns.

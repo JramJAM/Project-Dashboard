@@ -1,0 +1,84 @@
+name: Native packages
+on:
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        default: false
+    outputs:
+      windows:
+        value: ${{ jobs.package.outputs.windows }}
+      linux:
+        value: ${{ jobs.package.outputs.linux }}
+
+jobs:
+  package:
+    if: github.event.repository.visibility == 'public'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            python: '3.12'
+          - os: ubuntu-24.04
+            python: '3.14'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    outputs:
+      windows: ${{ steps.windows.outputs.sha }}
+      linux: ${{ steps.linux.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install Qt runtime and virtual display
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 \
+            libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-util1 libxcb-xkb1
+      - run: python -m pip install --only-binary=":all:" -r requirements-build.txt
+      - run: python -m pip check
+      - run: python -m pip freeze > resolved.txt
+      - name: Audit resolved platform dependencies
+        shell: bash
+        run: |
+          python -m venv audit
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            auditor=audit/Scripts/python.exe
+          else
+            auditor=audit/bin/python
+          fi
+          "$auditor" -m pip install --only-binary=":all:" pip-audit==2.10.1
+          "$auditor" -m pip_audit --strict --disable-pip --no-deps -r resolved.txt
+      - run: ruff check src scripts tests
+      - run: python -m unittest discover -s tests -v
+        env:
+          PYTHONPATH: src
+          QT_QPA_PLATFORM: offscreen
+      - run: python scripts/build.py
+      - name: Verify Windows archive and desktop interactions
+        if: runner.os == 'Windows'
+        id: windows
+        env:
+          PACKAGE_LABEL: ${{ inputs.release && github.ref_name || 'dev' }}
+        run: python scripts/package.py
+      - name: Verify Linux archive and X11 startup
+        if: runner.os == 'Linux'
+        id: linux
+        env:
+          PACKAGE_LABEL: ${{ inputs.release && github.ref_name || 'dev' }}
+        run: xvfb-run -a python scripts/package.py
+      - name: Stage only for a new release tag
+        if: inputs.release && github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          ARCHIVE: ${{ steps.windows.outputs.archive || steps.linux.outputs.archive }}
+        run: |
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+          gh release upload "$TAG" "$ARCHIVE"
