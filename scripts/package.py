@@ -14,7 +14,7 @@ from build import LAUNCHER, NAME, PLATFORM, ROOT, WINDOWS, validate
 SCREENSHOTS = {
     "details.png": "389681dbb60fde15027b68c42a5012b329427e648f3e29bffa8e75afd016f478",
     "launch.png": "ab819a536ed3cb0e82bb1c404575b93a81687efbce847cdcfbbc592f26e76a76",
-    "overview.png": "59e48df0c2ebd2e2804e565397e99a0a54699263d808137d3540640dd0865543",
+    "overview.png": "0ee264cef1b0fad35c071f28fcaceafd8f77404b0e8b8ddfcd62747a1ba07ed4",
     "themes.png": "c8176261bbc1956d3569fc5e915580d7d71a75d323e5d65bade179f8c853c616",
 }
 

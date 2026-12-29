@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
     QLabel,
+    QPushButton,
     QScrollArea,
     QSizePolicy,
     QWidget,
@@ -92,12 +93,42 @@ def favorite(owner, item):
     return b
 
 
-def actions(owner, item, layout, compact=False):
-    layout.addWidget(
-        button(
-            "" if compact else "Folder", "folder", lambda: owner.open_folder(item), "Open project folder"
+class FolderPath(QPushButton):
+    """Use the remaining space without letting the path set the card's width."""
+
+    def __init__(self, path):
+        super().__init__(objectName="folderPath")
+        self.path = str(path)
+        self.setToolTip(self.path)
+        self.setAccessibleName("Open project folder " + self.path)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        metrics = self.fontMetrics()
+        width = self.width() - 8  # Leave room for the focus border and padding.
+        text = self.path
+        full_width = metrics.horizontalAdvance(text)
+        if full_width > width:
+            # Let Qt preserve character clusters, allowing for three literal dots.
+            budget = width - metrics.horizontalAdvance("...") + metrics.horizontalAdvance("…")
+            tail = metrics.elidedText(
+                text, Qt.TextElideMode.ElideLeft, max(0, min(budget, full_width - 1))
+            )
+            text = "..." + tail.removeprefix("…")
+        self.setText(text.replace("&", "&&"))
+
+
+def actions(owner, item, layout, *, on_card=False):
+    if on_card:
+        folder = FolderPath(item.path)
+        folder.clicked.connect(lambda: owner.open_folder(item))
+        layout.addWidget(folder, 1)
+    else:
+        layout.addWidget(
+            button("Folder", "folder", lambda: owner.open_folder(item), "Open project folder")
         )
-    )
     target = owner.prefs.target(item)
     launch = button(
         "Launch" if target else "Set up",
@@ -151,7 +182,7 @@ class Tile(QFrame):
         body = box(vertical=True, gap=4)
         if not compact:
             body.setContentsMargins(6, 0, 6, 5)
-        outer.addLayout(body, 1)
+        outer.addLayout(body, 2 if compact else 1)
         row = box(gap=5)
         self.name = button("", "", self.open, "View " + d.name, "name")
         self.name.setProperty("square", False)
@@ -167,9 +198,12 @@ class Tile(QFrame):
         controls = box(gap=7)
         if not compact:
             body.addSpacing(7)
-            controls.addWidget(Excerpt(d.stack), 1, Qt.AlignmentFlag.AlignVCenter)
-        actions(owner, item, controls, True)
-        (outer if compact else body).addLayout(controls)
+            controls.addWidget(label(d.stack, "muted"))
+        actions(owner, item, controls, on_card=True)
+        if compact:
+            outer.addLayout(controls, 1)
+        else:
+            body.addLayout(controls)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAccessibleName(d.name)
 

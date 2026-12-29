@@ -301,7 +301,8 @@ def capture(destination):
         app.setFont(QFont("Segoe UI", 10))
     theme.apply(True)
     with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp).resolve() / "Portfolio"
+        # Keep any visible path suffix on the cards inside the synthetic library.
+        root = Path(tmp).resolve() / "Sample workspace" / "Example projects" / "Portfolio"
         populate(root)
         settings = root.parent / "settings.json"
         settings.write_text(

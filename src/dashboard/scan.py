@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
 from pathlib import Path
@@ -9,7 +10,6 @@ from threading import Event
 
 from PySide6.QtCore import QThread, Signal
 
-from . import APP_NAME
 from .catalog import own_project
 from .discovery import discover, inspect_project
 from .git_status import read_git
@@ -20,8 +20,6 @@ from .models import Details, GitInfo, Project
 def inspect(path, cancelled, chosen):
     try:
         details = inspect_project(path, cancelled)
-        if path == own_project():
-            details = replace(details, name=APP_NAME)
         launchers = detect_launchers(path) if not cancelled() else ()
         if chosen and chosen not in launchers:
             try:
@@ -51,7 +49,16 @@ class Scan(QThread):
     def run(self):
         cancel = self.stop.is_set
         try:
-            folders = list(discover(self.roots, cancel, self.warning.emit))
+            checkout = own_project()
+            # A portable copy can also look like a project via its bundled app/README.md.
+            bundle = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else None
+            folders = [
+                path
+                for path in discover(self.roots, cancel, self.warning.emit)
+                if path != checkout
+                and path != bundle
+                and (bundle is None or not path.is_relative_to(bundle / "app"))
+            ]
             projects = []
             with ThreadPoolExecutor(max_workers=3) as pool:
                 files = [pool.submit(inspect, path, cancel, self.choices.get(path)) for path in folders]

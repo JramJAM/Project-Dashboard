@@ -10,7 +10,7 @@ The dashboard reads files on your computer. It does not upload your projects, co
 
 ## Getting Started
 
-1. Open **JAM Project Dashboard**. The first scan checks common project locations under your home folder and Documents. When you run the dashboard from its own checkout or the build inside it, the scan also includes neighboring projects.
+1. Open **JAM Project Dashboard**. The first scan checks common project locations under your home folder and Documents. When you run the dashboard from its own checkout or the build inside it, the scan also includes neighboring projects. The dashboard leaves itself out of the project list.
 2. Choose **Manage folders** or press **Ctrl+O**. Add a project folder or a folder containing several projects. Choose **Apply**.
 3. Wait for the Git checks to finish. Select a project name or preview to see its details. Use **Back** or **Esc** to return.
 
@@ -55,7 +55,9 @@ To remove a copy, choose **Add/remove themes**, **Remove** and **Confirm remove*
 
 ### Open a folder or run a program
 
-Select the folder icon to open a project in your file manager. Choose **Launch** to review the program and working folder. **Only launch software you trust.** The dashboard asks by default, with **Cancel** selected.
+Select the folder path on a card or list row to open the project in your file manager. If the path starts with `...`, only the end fits. Hover over it to see the full path. In project details, select **Folder**.
+
+Choose **Launch** to review the program and working folder. **Only launch software you trust.** The dashboard asks by default, with **Cancel** selected.
 
 ![Launch confirmation showing the sample program, working folder and unchecked option to skip future confirmations](docs/screenshots/launch.png)
 

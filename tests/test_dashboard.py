@@ -28,7 +28,7 @@ from dashboard.preview import POOL, load_image
 from dashboard.theme import contrast, theme
 from dashboard.theme_library import ROLES, ThemeLibrary
 from dashboard.theme_picker import ThemePicker
-from dashboard.views import Tile
+from dashboard.views import FolderPath, Tile
 from dashboard.window import Dashboard, Folders
 
 
@@ -202,6 +202,38 @@ class DashboardTests(unittest.TestCase):
         with patch("dashboard.window.QDesktopServices.openUrl", return_value=True) as opened:
             self.w.open_folder(self.tile().item)
             self.assertEqual(Path(opened.call_args.args[0].toLocalFile()), self.project)
+
+    def test_folder_path_opens_project_from_cards_and_list(self):
+        with patch("dashboard.window.QDesktopServices.openUrl", return_value=True) as opened:
+            for view in self.w.views:
+                view.click()
+                self.wait()
+                folder = self.tile().findChild(FolderPath)
+                self.assertEqual(folder.toolTip(), str(self.project))
+                self.assertIn(str(self.project), folder.accessibleName())
+                self.assertTrue(folder.text().endswith("Studio"))
+                QTest.mouseClick(folder, Qt.MouseButton.LeftButton)
+                self.assertEqual(Path(opened.call_args.args[0].toLocalFile()), self.project)
+                self.assertIsNone(self.w.detail)
+            self.assertEqual(opened.call_count, 2)
+
+    def test_folder_path_elides_only_the_left_and_expands_again(self):
+        path = self.project / "Research & Development" / "A long project folder"
+        folder = FolderPath(path)
+        self.addCleanup(folder.close)
+        folder.show()
+        for width in (150, 250, folder.fontMetrics().horizontalAdvance(str(path)) + 20):
+            folder.resize(width, folder.height())
+            self.app.processEvents()
+            visible = folder.text().replace("&&", "&")
+            self.assertLessEqual(folder.fontMetrics().horizontalAdvance(visible), width)
+            if width <= 250:
+                self.assertTrue(visible.startswith("..."))
+                self.assertTrue(visible.endswith("folder"))
+                self.assertTrue(str(path).endswith(visible[3:]))
+            else:
+                self.assertEqual(visible, str(path))
+                self.assertIn("&&", folder.text())
 
     def test_launch_confirmation_is_required_and_cancel_is_default(self):
         target = self.project / "safe-example"

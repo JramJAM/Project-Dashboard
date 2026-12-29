@@ -386,6 +386,9 @@ class Theme(QObject):
         QPushButton#flat, QPushButton#nav, QPushButton#name, QPushButton#appearance {{ background: transparent; color: {self.ink}; border-color: transparent; }}
         QPushButton#nav {{ color: {self.nav_text}; text-align: left; padding: 0 10px; min-height: {px(37)}px; }}
         QPushButton#name {{ text-align: left; font-size: {px(17)}px; font-weight: 600; padding: 0; }}
+        QPushButton#folderPath {{ text-align: right; font-size: {px(12)}px; padding: 0 2px; background: transparent; border-color: transparent; color: {readable(self.accent, self.card)}; }}
+        QPushButton#folderPath:hover {{ text-decoration: underline; }}
+        QPushButton#folderPath:focus {{ border: 2px solid {self.focus}; }}
         QPushButton:hover, QPushButton#flat:hover, QPushButton#nav:hover, QPushButton#appearance:hover {{ background: {self.hover}; color: {self.hover_text}; }}
         QPushButton#name:hover {{ color: {readable(self.accent, self.card)}; }}
         QPushButton#primary {{ background: {self.action}; border-color: {self.action}; color: {self.on}; font-weight: 600; }}
