@@ -10,9 +10,7 @@ from PySide6.QtGui import (
     QAccessibleAnnouncementEvent,
     QColor,
     QFont,
-    QLinearGradient,
     QPainter,
-    QPolygonF,
 )
 from PySide6.QtWidgets import (
     QBoxLayout,
@@ -28,7 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import APP_NAME, theme_library
-from .theme import box, button, icon, label, paint_icon, theme
+from .theme import box, button, foreground, icon, label, paint_icon, theme
 
 
 def mode(entry):
@@ -70,114 +68,31 @@ def scroller(title):
     return scroll
 
 
-def album_sample(p, entry, rect):
-    """Draw the fixed Gallery example using authored colors, including low-contrast combinations."""
+def dashboard_sample(p, entry, rect):
+    """The Dashboard project grid and Launch action use only the candidate palette."""
     p.save()
-    p.translate(rect.left(), rect.top())
+    p.translate(rect.topLeft())
     p.scale(rect.width() / 288, rect.height() / 116)
 
-    def panel(x, y, w, h, role, radius=4, border=None):
-        p.setPen(QColor(entry[border]) if border else Qt.PenStyle.NoPen)
+    def rectangle(area, role, radius=7):
         p.setBrush(QColor(entry[role]))
-        p.drawRoundedRect(QRectF(x, y, w, h), radius, radius)
+        p.drawRoundedRect(area, radius, radius)
 
-    def text(x, y, title, role, size=10, bold=False):
-        font = p.font()
-        font.setPixelSize(size)
-        font.setBold(bold)
-        p.setFont(font)
-        p.setPen(QColor(entry[role]))
-        p.drawText(x, y, title)
-
-    panel(1, 1, 286, 114, "appBackground", 6, "controlBorder")
-    panel(2, 2, 71, 112, "navigationBackground")
-    text(10, 21, "Gallery", "navigationText", 13, True)
-    text(10, 45, "Library", "navigationText")
-    panel(6, 54, 62, 20, "selectedBackground")
-    text(10, 68, "Albums", "selectedForeground", 10, True)
-    text(10, 91, "Favorites", "navigationText")
-    text(81, 19, "Edit album", "primaryText", 12, True)
-    panel(219, 6, 60, 16, "successBackground", 8)
-    p.setPen(QColor(entry["successForeground"]))
-    p.drawLine(225, 14, 227, 16)
-    p.drawLine(227, 16, 232, 11)
-    text(236, 17, "Synced", "successForeground", 9)
-    panel(80, 27, 200, 82, "surface", 4, "decorativeBorder")
-    text(183, 46, "Album name", "secondaryText", 10, True)
-    panel(183, 52, 91, 19, "inputBackground", 3, "inputBorder")
-    text(188, 65, "Weekend away", "inputText")
-    panel(183, 79, 45, 19, "secondaryAction", 3, "controlBorder")
-    text(189, 92, "Cancel", "onSecondaryAction", 9)
-    panel(233, 79, 41, 19, "primaryAction", 3)
-    text(242, 92, "Save", "onPrimaryAction", 9, True)
-
-    # A small mountain lake, independent of the user's project screenshots.
-    p.translate(85, 32)
+    p.setPen(QColor(entry["controlBorder"]))
+    rectangle(QRectF(1, 1, 286, 114), "appBackground", 10)
     p.setPen(Qt.PenStyle.NoPen)
-    sky = QLinearGradient(0, 0, 0, 50)
-    sky.setColorAt(0, QColor(entry["alternateSurface"]))
-    sky.setColorAt(0.68, QColor(entry.swatches[3]))
-    sky.setColorAt(1, QColor(entry["graphicAccent"]))
-    p.fillRect(0, 0, 92, 72, sky)
-    p.setBrush(QColor(entry["graphicAccent"]))
-    p.drawEllipse(QRectF(58, 12, 14, 14))
-
-    def ridge(color, *points):
-        p.setBrush(QColor(color))
-        p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in points]))
-
-    ridge(
-        entry.swatches[3],
-        (0, 34),
-        (20, 21),
-        (38, 30),
-        (51, 18),
-        (69, 34),
-        (86, 15),
-        (92, 20),
-        (92, 52),
-        (0, 52),
-    )
-    ridge(
-        entry.swatches[4],
-        (0, 42),
-        (17, 26),
-        (22, 29),
-        (33, 13),
-        (42, 23),
-        (46, 22),
-        (70, 45),
-        (92, 35),
-        (92, 52),
-        (0, 52),
-    )
-    ridge(
-        entry["primaryText"],
-        (20, 32),
-        (33, 13),
-        (42, 23),
-        (46, 22),
-        (51, 28),
-        (40, 25),
-        (35, 20),
-        (33, 25),
-        (30, 22),
-    )
-    lake = QLinearGradient(0, 48, 0, 72)
-    lake.setColorAt(0, QColor(entry.swatches[3]))
-    lake.setColorAt(1, QColor(entry.swatches[4]))
-    p.fillRect(0, 48, 92, 24, lake)
-    for i in range(9):
-        p.fillRect(58 + i % 3 * 2, 49 + i * 2, 10 - i, 1, QColor(entry["graphicAccent"]))
-    for side in (0, 92):
-        p.save()
-        p.translate(side, 0)
-        p.scale(-1 if side else 1, 1)
-        ridge(entry.swatches[1], (0, 42), (33, 49), (0, 52), (0, 55), (40, 72), (0, 72))
-        for x in range(2, 27, 3):
-            base = 45 + x / 6
-            ridge(entry.swatches[1], (x - 2, base), (x, base - 14 + x / 3 - x % 4), (x + 2, base))
-        p.restore()
+    project = QRectF(16, 26, 144, 64)
+    launch = QRectF(172, 26, 100, 64)
+    rectangle(project, "surface")
+    ink = foreground(entry, "primaryText", entry["surface"])
+    icon("all", ink).paint(p, 74, 44, 28, 28)
+    rectangle(launch, "primaryAction")
+    font = p.font()
+    font.setPixelSize(16)
+    font.setWeight(QFont.Weight.DemiBold)
+    p.setFont(font)
+    p.setPen(QColor(foreground(entry, "onPrimaryAction", entry["primaryAction"])))
+    p.drawText(launch, Qt.AlignmentFlag.AlignCenter, "Launch")
     p.restore()
 
 
@@ -250,7 +165,7 @@ class Choice(QPushButton):
         w, h = self.width() / self.scale, self.height() / self.scale
         if self.sample:
             width = min(w - 24, 315)
-            album_sample(p, self.entry, QRectF((w - width) / 2, 11, width, 122))
+            dashboard_sample(p, self.entry, QRectF((w - width) / 2, 11, width, 122))
             p.setPen(QColor(theme.control_border))
             for index, color in enumerate(self.entry.swatches):
                 p.setBrush(QColor(color))
