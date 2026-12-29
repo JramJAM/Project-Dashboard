@@ -12,9 +12,9 @@ from pathlib import Path
 from build import LAUNCHER, NAME, PLATFORM, ROOT, WINDOWS, validate
 
 SCREENSHOTS = {
-    "details.png": "2ae76ef631f7b2fb924ad95a421d8a5e693dd1f1133167aa242137ee0caad953",
+    "details.png": "389681dbb60fde15027b68c42a5012b329427e648f3e29bffa8e75afd016f478",
     "launch.png": "ab819a536ed3cb0e82bb1c404575b93a81687efbce847cdcfbbc592f26e76a76",
-    "overview.png": "199e492acac5c01a31b2a8b476331839f419e59bec1cb00149bd7d3927999445",
+    "overview.png": "59e48df0c2ebd2e2804e565397e99a0a54699263d808137d3540640dd0865543",
     "themes.png": "c8176261bbc1956d3569fc5e915580d7d71a75d323e5d65bade179f8c853c616",
 }
 

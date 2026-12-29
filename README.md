@@ -29,7 +29,7 @@ Removing a folder from the list only stops scanning it. Your projects stay where
 
 ### Change the appearance
 
-The two buttons beside **JAM Project Dashboard** are at the top left. The **sun** means light mode and the **moon** means dark mode. Select that button to switch to the opposite standard mode, even when you are using a custom theme. Choose the **palette** and then **System Default** to follow your desktop again.
+Use the two buttons at the top left to change the dashboard’s appearance. The **sun** means light mode and the **moon** means dark mode. Select that button to switch to the opposite standard mode, even when you are using a custom theme. Choose the **palette** and then **System Default** to follow your desktop again.
 
 The palette starts with **System Default**. To add colors of your own, use a version 2 JSON theme or collection exported from JAM Theme Builder.
 

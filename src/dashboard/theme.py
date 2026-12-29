@@ -362,7 +362,6 @@ class Theme(QObject):
         QFrame#tile:hover {{ border-color: {mix(self.line, self.accent, 0.45)}; }}
         QFrame#divider {{ background: {self.line}; max-height: 1px; min-height: 1px; }}
         QLabel {{ background: transparent; border: 0; }}
-        QLabel#brand {{ font-size: {px(18)}px; font-weight: 650; }}
         QLabel#title {{ font-size: {px(25)}px; font-weight: 650; }}
         QLabel#heading {{ font-size: {px(20)}px; font-weight: 600; }}
         QLabel#sub {{ font-size: {px(16)}px; font-weight: 600; }}
