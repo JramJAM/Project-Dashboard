@@ -131,6 +131,7 @@ def add_resources(app: Path) -> None:
     ]
     for source in [
         ROOT / "assets/dashboard.svg",
+        ROOT / "assets/JAM Themes.json",
         ROOT / "README.md",
         ROOT / "LICENSE",
         ROOT / "THIRD-PARTY-NOTICES.txt",

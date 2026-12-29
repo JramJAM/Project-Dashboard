@@ -25,7 +25,7 @@ from PySide6.QtWidgets import QApplication
 from dashboard.catalog import Preferences
 from dashboard.preview import POOL
 from dashboard.theme import theme
-from dashboard.theme_library import ROLES
+from dashboard.theme_library import ThemeLibrary
 from dashboard.theme_picker import ThemePicker
 from dashboard.window import Dashboard, launch_prompt
 
@@ -255,41 +255,6 @@ def populate(root):
                 os.utime(file, (timestamp, timestamp))
 
 
-def example_themes():
-    """Synthetic Theme Builder exports used only in the disposable manual profile."""
-    examples = [
-        ("Tidepool", "dark", "11212F 1B3042 34536A 74E1D1 E7F4FA"),
-        ("Citrus", "light", "FFFBF1 FFFFFF F1E5BE 627316 253513"),
-        ("Amethyst", "dark", "201A30 302640 503F68 CEA6FF F0E9FF"),
-        ("Clay", "light", "FFF6ED FFFFFF F0D8C7 A74326 451E1B"),
-    ]
-    roles = dict.fromkeys(ROLES, "s5")
-    for index, names in enumerate(
-        (
-            "appBackground inputBackground onPrimaryAction onPrimaryPressed onPrimaryHover",
-            "surface navigationBackground elevatedSurface secondaryAction",
-            "decorativeBorder controlBorder inputBorder selectedBackground alternateSurface",
-            "primaryAction primaryPressed primaryHover selectedBorder focusIndicator successForeground",
-        ),
-        1,
-    ):
-        roles.update(dict.fromkeys(names.split(), f"s{index}"))
-    return {
-        "schemaVersion": 2,
-        "themes": [
-            {
-                "schemaVersion": 2,
-                "id": name.lower(),
-                "name": name,
-                "appearance": mode,
-                "swatches": {f"s{i}": "#" + c for i, c in enumerate(colors.split(), 1)},
-                "roles": roles,
-            }
-            for name, mode, colors in examples
-        ],
-    }
-
-
 def capture(destination):
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     app = QApplication([])
@@ -313,6 +278,9 @@ def capture(destination):
                 }
             )
         )
+        library = ThemeLibrary(settings.parent)
+        blue = next(t for t in library.themes if t.name == "Blueberry" and t.dark)
+        library.select("theme:" + blue.id)
         window = Dashboard(Preferences(settings), live_theme=False)
         window.resize(1340, 928)
         window.show()
@@ -353,12 +321,14 @@ def capture(destination):
         wait()
         assert prompt.grab().save(str(destination / "launch.png"))
         prompt.reject()
-        source = Path(tmp) / "examples.json"
-        source.write_text(json.dumps(example_themes()), encoding="utf-8")
-        assert window.library.import_file(source) == (4, 0)
         picker = ThemePicker(window)
+        picker.resize(1056, 716)
         picker.show()
-        picker.choices[1].click()
+        wait()
+        assert len(picker.choices) == 14
+        banana = next(c for c in picker.choices if c.title == "Banana")
+        banana.variant.click()
+        assert not banana.entry.dark and theme.custom == blue
         wait()
         assert picker.grab().save(str(destination / "themes.png"))
         picker.accept()

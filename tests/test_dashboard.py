@@ -25,9 +25,9 @@ from PySide6.QtWidgets import (
 from dashboard.catalog import Preferences, date_label, defaults, query
 from dashboard.models import Details, GitInfo, Issue, Project
 from dashboard.preview import POOL, load_image
-from dashboard.theme import contrast, theme
+from dashboard.theme import Fade, contrast, theme
 from dashboard.theme_library import ROLES, ThemeLibrary
-from dashboard.theme_picker import ThemePicker
+from dashboard.theme_picker import ThemeManager, ThemePicker
 from dashboard.views import FolderPath, Tile
 from dashboard.window import Dashboard, Folders
 
@@ -411,7 +411,7 @@ class DashboardTests(unittest.TestCase):
         w = self.w
         saved = w.prefs.file.read_bytes()
         self.assertEqual(w.mode_button.property("glyph"), "sun")
-        self.assertIn("Switch to dark", w.mode_button.accessibleName())
+        self.assertIn("switch to dark", w.mode_button.accessibleDescription())
         self.assertEqual(w.palette_button.accessibleName(), "Color themes")
         self.assertIs(w.focusWidget(), w.search)
         self.assertEqual(w.windowTitle(), "JAM Project Dashboard")
@@ -449,7 +449,7 @@ class DashboardTests(unittest.TestCase):
 
         QTimer.singleShot(60, inspect)
         QTest.keyClick(w.palette_button, Qt.Key.Key_Space)
-        self.assertEqual(observed, ["Dark selected"])
+        self.assertEqual(observed, ["Dark mode selected."])
         self.assertFalse(theme.dark)
         self.assertEqual(ThemeLibrary(self.root).selected, "system")
         self.assertEqual(saved, w.prefs.file.read_bytes())
@@ -476,21 +476,26 @@ class DashboardTests(unittest.TestCase):
         original = source.read_bytes()
         picker = ThemePicker(w)
         picker.show()
-        picker.manage.click()
+        manager = ThemeManager(picker)
+        manager.show()
         with patch(
             "dashboard.theme_picker.QFileDialog.getOpenFileNames", return_value=([str(source)], "")
         ):
-            picker.manage.click()
-            self.assertIn("Added 2", picker.hint.text())
-            picker.manage.click()
-            self.assertIn("Skipped 2", picker.hint.text())
-        QTest.keyClick(picker, Qt.Key.Key_Escape)
-        self.assertFalse(picker.managing)
+            manager.add_button.click()
+            self.assertIn("Added 2", manager.status.text())
+            manager.add_button.click()
+            self.assertIn("Skipped 2", manager.status.text())
+        QTest.keyClick(manager, Qt.Key.Key_Escape)
+        self.assertFalse(manager.isVisible())
         picker.resize(720, 570)
         self.wait()
         self.assertEqual(picker.columns, 2)
-        system, lake, sand = picker.choices
+        system = picker.choices[0]
+        lake, sand = (picker.card_for[name] for name in ("lake", "sand"))
+        self.assertIsNone(lake.variant)
         QTest.keyClick(system, Qt.Key.Key_Down)
+        self.assertTrue(picker.choices[1].isChecked())
+        QTest.keyClick(lake, Qt.Key.Key_Space)
         self.assertTrue(lake.isChecked())
         self.assertTrue(theme.dark)
         self.assertEqual(theme.card, "#182339")
@@ -503,7 +508,8 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue(picker.stacked)
         self.assertEqual(picker.scroll.horizontalScrollBar().maximum(), 0)
         QTest.keyClick(lake, Qt.Key.Key_End)
-        self.assertTrue(sand.isChecked())
+        self.assertTrue(picker.choices[-1].isChecked())
+        sand.click()
         self.assertFalse(theme.dark)
         QTest.keyClick(sand, Qt.Key.Key_Home)
         self.assertIsNone(theme.custom)
@@ -514,19 +520,145 @@ class DashboardTests(unittest.TestCase):
         self.assertIsNone(theme.custom)
         picker.show()
         lake.click()
-        picker.manage.click()
-        remove = next(b for b in picker.findChildren(QPushButton) if b.accessibleName() == "Remove Lake")
-        remove.click()
-        self.assertEqual(remove.text(), "Confirm remove")
-        self.assertEqual(w.library.selected, "lake")
-        remove.click()
+        manager.show()
+        row = next(r for r in manager.rows if r.entry.id == "lake")
+        row.remove.click()
+        self.assertIn("System Default", manager.prompt.text())
+        QTest.keyClick(manager, Qt.Key.Key_Escape)
+        self.assertTrue(manager.isVisible())
+        self.assertEqual(w.library.selected, "theme:lake")
+        row.remove.click()
+        manager.remove.click()
         self.assertEqual(w.library.selected, "system")
         self.assertIsNone(theme.custom)
-        self.assertEqual([t.id for t in ThemeLibrary(self.root).themes], ["sand"])
+        self.assertEqual(len(ThemeLibrary(self.root).themes), 27)
+        self.assertNotIn("lake", picker.card_for)
         self.assertEqual(source.read_bytes(), original)
-        picker.done_button.click()
+        manager.done_button.click()
         picker.done_button.click()
         self.assertFalse(picker.isVisible())
+
+    def test_pair_previews_reset_and_persist_without_editing_projects(self):
+        w = self.w
+        before = w.prefs.file.read_bytes()
+        picker = ThemePicker(w)
+        picker.resize(1056, 730)
+        picker.show()
+        self.wait()
+        self.assertEqual(len(picker.choices), 14)
+        self.assertEqual(picker.columns, 3)
+        system, apple, banana = picker.choices[:3]
+        self.assertTrue(system.isChecked())
+        self.assertEqual(apple.title, "Apple")
+        self.assertTrue(all(not c.entry.dark for c in picker.choices[1:]))
+        apple.setFocus()
+        QTest.keyClick(apple, Qt.Key.Key_Tab)
+        self.assertIs(picker.focusWidget(), apple.variant)
+        QTest.keyClick(apple.variant, Qt.Key.Key_Space)
+        self.assertTrue(apple.entry.dark)
+        self.assertFalse(banana.entry.dark)
+        self.assertIsNone(theme.custom)
+        self.assertEqual(ThemeLibrary(self.root).selected, "system")
+        with patch("dashboard.theme.animations_enabled", return_value=True):
+            QTest.keyClick(apple, Qt.Key.Key_Return)
+            self.assertTrue(w.findChild(Fade).isVisible())
+            self.assertTrue(w._scrim.isVisible())
+        self.assertTrue(all(c.entry.dark for c in picker.choices[1:]))
+        self.assertEqual(theme.custom, apple.entry)
+        self.assertIn("Apple (Light)", w.mode_button.toolTip())
+        self.assertEqual(ThemeLibrary(self.root).current, apple.entry)
+        apple.variant.click()
+        self.assertFalse(apple.isChecked())
+        self.assertEqual(picker.summary, "Apple (Dark) selected.")
+        self.assertTrue(theme.dark)
+        w.apply_appearance()
+        self.assertFalse(apple.entry.dark)
+        QTest.keyClick(picker, Qt.Key.Key_Escape)
+        self.assertFalse(w._scrim.isVisible())
+        picker.show()
+        self.assertTrue(apple.isChecked())
+        self.assertTrue(apple.entry.dark)
+        picker.accept()
+        with patch("dashboard.theme.animations_enabled", return_value=False):
+            w.mode_button.click()
+            self.assertEqual(w.library.current.name, "Apple")
+            self.assertFalse(theme.dark)
+            self.assertFalse(any(f.isVisible() for f in w.findChildren(Fade)))
+        QTest.mouseClick(w.mode_button, Qt.MouseButton.RightButton)
+        self.assertEqual(w.library.selected, "system")
+        w.mode_button.click()
+        self.assertEqual(w.library.selected, "dark")
+        QTest.mouseClick(w.mode_button, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ShiftModifier)
+        self.assertEqual(ThemeLibrary(self.root).selected, "system")
+        self.assertEqual(before, w.prefs.file.read_bytes())
+
+    def test_palette_manager_export_actions(self):
+        picker = ThemePicker(self.w)
+        picker.show()
+        manager = ThemeManager(picker)
+        manager.show()
+        self.assertEqual(len(manager.rows), 26)
+        self.assertTrue(picker._scrim.isVisible())
+        row = manager.rows[1]
+        together, separate, _, single = row.export.menu().actions()
+        for name, trigger, count in (
+            ("one", single.trigger, 1),
+            ("both", together.trigger, 2),
+            ("all", manager.export_all.click, 26),
+        ):
+            target = self.root / (name + ".json")
+            with patch(
+                "dashboard.theme_picker.QFileDialog.getSaveFileName", return_value=(str(target), "")
+            ):
+                trigger()
+            data = json.loads(target.read_bytes())
+            self.assertEqual(data["Source"], "https://github.com/JramJAM")
+            self.assertEqual(len(data["themes"]), count)
+            self.assertEqual(data["themes"][0]["appearance"], "dark" if count == 1 else "light")
+        with patch(
+            "dashboard.theme_picker.QFileDialog.getExistingDirectory", return_value=str(self.root)
+        ):
+            separate.trigger()
+        for mode in ["Light", "Dark"]:
+            split = self.root / ("Strawberry " + mode + ".json")
+            self.assertEqual(self.w.library.import_file(split), (0, 1))
+        manager.accept()
+        picker.accept()
+
+    def test_desktop_changes_preserve_custom_selection_through_high_contrast(self):
+        w = self.w
+        w.forced = None
+        light = (False, "#3366aa", False, 1, False, "#ffffff", "#000000")
+        dark = (True, "#3366aa", False, 1, False, "#000000", "#ffffff")
+        high = (True, "#3366aa", True, 1, False, "#000000", "#ffffff")
+        picker = ThemePicker(w)
+        picker.show()
+
+        def desktop(colors):
+            with (
+                patch("dashboard.theme.system_colors", return_value=colors),
+                patch("dashboard.window.system_colors", return_value=colors),
+            ):
+                w.theme_changed()
+
+        desktop(light)
+        self.assertFalse(theme.dark)
+        desktop(dark)
+        self.assertTrue(all(c.entry.dark for c in picker.choices[1:]))
+        card = picker.choices[1]
+        card.click()
+        active = w.library.current
+        desktop(high)
+        self.assertIsNone(theme.custom)
+        self.assertFalse(any(f.isVisible() for f in w.findChildren(Fade)))
+        self.assertEqual(theme.bg, "#000000")
+        self.assertEqual(theme.ink, "#ffffff")
+        self.assertEqual(w.library.current, active)
+        desktop(light)
+        self.assertTrue(theme.dark)
+        self.assertEqual(theme.custom, active)
+        self.assertEqual(theme.field, active["inputBackground"])
+        picker.accept()
 
     def test_accessibility_override_and_scaled_header(self):
         w = self.w
@@ -539,7 +671,7 @@ class DashboardTests(unittest.TestCase):
         with patch("dashboard.theme.system_colors", return_value=colors):
             w.apply_appearance()
             self.wait()
-            self.assertFalse(w.mode_button.isEnabled())
+            self.assertIn("High contrast takes priority", w.mode_button.accessibleDescription())
             self.assertEqual(w.library.selected, "dark")
             self.assertTrue(w.header_wrapped)
             self.assertLess(w.palette_button.geometry().bottom(), w.search_group.y())

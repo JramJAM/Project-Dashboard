@@ -1,10 +1,11 @@
 """System-derived colors and scalable line icons."""
 
 import ctypes
+import os
 import sys
 from functools import lru_cache
 
-from PySide6.QtCore import QByteArray, QEvent, QObject, QSize, Qt
+from PySide6.QtCore import QByteArray, QEasingCurve, QEvent, QObject, QSize, Qt, QVariantAnimation
 from PySide6.QtGui import QColor, QFontMetrics, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
@@ -15,6 +16,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QPushButton,
     QVBoxLayout,
+    QWidget,
 )
 
 PATHS = {
@@ -128,7 +130,13 @@ def paint_icon(w):
         if w.isDown():
             c = theme.pressed_text
         elif theme.custom and w.underMouse():
-            c = theme.hover_text
+            c = theme.primary_hover_text if role == "primary" else theme.hover_text
+    # Qt ignores pseudo-states on the ancestor in "#nav:checked QLabel".
+    # Keep the count and the icon on the same legible foreground.
+    if role == "nav" and (badge := w.findChild(QLabel, "small")):
+        style = f"color: {c}"
+        if badge.styleSheet() != style:
+            badge.setStyleSheet(style)
     w.setIcon(icon(key, c, selected and key == "star" or key == "play"))
 
 
@@ -177,7 +185,13 @@ def system_colors():
     palette = app.palette()
     dark = palette.window().color().lightnessF() < 0.5
     accent = palette.color(QPalette.ColorRole.Accent).name()
-    high, scale, effects = False, 1.0, False
+    hints = app.styleHints()
+    if hints.colorScheme() != Qt.ColorScheme.Unknown:
+        dark = hints.colorScheme() == Qt.ColorScheme.Dark
+    high = hints.accessibility().contrastPreference() == Qt.ContrastPreference.HighContrast
+    scale, effects = 1.0, False
+    if sys.platform == "linux":
+        high |= "highcontrast" in os.getenv("GTK_THEME", "").lower()
     if sys.platform == "win32":
         import winreg
 
@@ -199,7 +213,9 @@ def system_colors():
             accent = QColor(abgr & 255, (abgr >> 8) & 255, (abgr >> 16) & 255).name()
         hc = (ctypes.c_uint32 * 4)(16)
         if ctypes.windll.user32.SystemParametersInfoW(0x42, 16, ctypes.byref(hc), 0):
-            high = bool(hc[1] & 1)
+            high |= bool(hc[1] & 1)
+    if high:
+        dark = palette.window().color().lightnessF() < 0.5
     return (
         dark,
         accent,
@@ -211,6 +227,64 @@ def system_colors():
     )
 
 
+def animations_enabled():
+    hints = QApplication.styleHints()
+    if hints.accessibility().motionPreference() == Qt.MotionPreference.ReducedMotion:
+        return False
+    if sys.platform == "win32":
+        enabled = ctypes.c_int()
+        if ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(enabled), 0):
+            return bool(enabled.value)
+    # Qt's legacy UI_General flag is off even on an animated X11 desktop.
+    return True
+
+
+class Scrim(QWidget):
+    """Dim only the parent of an open dialog, without intercepting input."""
+
+    def __init__(self, owner):
+        super().__init__(owner)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+    def paintEvent(self, event):
+        if theme.custom:
+            painter = QPainter(self)
+            painter.setOpacity(theme.custom.opacity)
+            painter.fillRect(self.rect(), QColor(theme.custom["modalScrim"]))
+            painter.end()
+
+
+class Fade(QWidget):
+    """Fade out the last frame over live, fully interactive controls."""
+
+    def __init__(self, owner):
+        frame = owner.grab()
+        super().__init__(owner)
+        self.frame = frame
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setGeometry(owner.rect())
+        self.animation = QVariantAnimation(self)
+        self.animation.setStartValue(1.0)
+        self.animation.setEndValue(0.0)
+        self.animation.setDuration(200)
+        self.animation.setEasingCurve(QEasingCurve.Type.OutQuad)
+        self.animation.valueChanged.connect(self.update_frame)
+        self.animation.finished.connect(self.dismiss)
+
+    def update_frame(self, opacity):
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setOpacity(self.animation.currentValue())
+        painter.drawPixmap(0, 0, self.frame)
+        painter.end()
+
+    def dismiss(self):
+        self.hide()
+        self.deleteLater()
+
+
 class Theme(QObject):
     def update_button(self):
         paint_icon(self.sender())
@@ -219,6 +293,19 @@ class Theme(QObject):
         kind = event.type()
         if kind == QEvent.Type.Show and isinstance(widget, QDialog):
             self.native_style(widget)
+            if parent := widget.parentWidget():
+                owner = parent.window()
+                if not hasattr(owner, "_scrim"):
+                    owner._scrim = Scrim(owner)
+                owner._scrim.setGeometry(owner.rect())
+                owner._scrim.show()
+                owner._scrim.raise_()
+        elif kind == QEvent.Type.Hide and isinstance(widget, QDialog):
+            parent = widget.parentWidget()
+            if parent and hasattr(parent.window(), "_scrim"):
+                parent.window()._scrim.hide()
+        elif kind == QEvent.Type.Resize and hasattr(widget, "_scrim"):
+            widget._scrim.setGeometry(widget.rect())
         elif kind in (
             QEvent.Type.HoverEnter,
             QEvent.Type.HoverLeave,
@@ -234,14 +321,24 @@ class Theme(QObject):
 
         # Keep standard client hit testing. Custom color themes use opaque surfaces.
         handle = wintypes.HWND(int(window.winId()))
+
+        def caption(color):
+            if not self.custom:
+                return -1
+            c = QColor(color)
+            return c.red() | c.green() << 8 | c.blue() << 16
+
         for key, number in (
             (20, int(self.dark and not self.high)),
+            (34, caption(self.line)),
+            (35, caption(self.panel)),
+            (36, caption(self.nav_text)),
             (38, 2 if self.effects and not self.high and not self.custom else 1),
         ):
             value = ctypes.c_int(number)
             ctypes.windll.dwmapi.DwmSetWindowAttribute(handle, key, ctypes.byref(value), 4)
 
-    def apply(self, force_dark=None, library=None):
+    def apply(self, force_dark=None, library=None, *, transition=False):
         app = QApplication.instance()
         self.forced = force_dark
         self.signature = system_colors()
@@ -251,6 +348,21 @@ class Theme(QObject):
         custom = library.current if library and not high else None
         if not high and library and library.selected != "system":
             dark = custom.dark if custom else library.selected == "dark"
+        frames = []
+        if transition:
+            animate = not high and not self.high and animations_enabled()
+            changed = (self.dark, self.custom, self.selection) != (dark, custom, library.selected)
+            for window in app.topLevelWidgets():
+                if not isinstance(window, (QMainWindow, QDialog)) or not window.isVisible():
+                    continue
+                if not animate or changed:
+                    for previous in window.findChildren(
+                        Fade, options=Qt.FindChildOption.FindDirectChildrenOnly
+                    ):
+                        previous.dismiss()
+                if changed and animate and not window.isMinimized():
+                    frames.append(Fade(window))
+        self.selection = library.selected if library else "system"
         self.custom = custom
         self.dark, self.high, self.scale, self.effects = dark, high, scale, effects
         if high:
@@ -281,6 +393,10 @@ class Theme(QObject):
         self.disabled = self.muted
         self.popup, self.popup_text = self.card, self.ink
         self.nav_text = self.ink
+        self.primary_hover = mix(self.action, self.card, 0.07)
+        self.primary_hover_text = self.on
+        self.link = self.link_hover = readable(self.accent, self.card)
+        self.thumb = mix(self.muted, self.bg, 0.45)
         if custom:
             self.apply_palette(custom)
         self.font = max(round(13 * scale), QFontMetrics(app.font()).height() - 4)
@@ -293,6 +409,12 @@ class Theme(QObject):
                 self.paint_indicator(w)
             elif isinstance(w, (QDialog, QMainWindow)) and w.isVisible():
                 self.native_style(w)
+            elif isinstance(w, Scrim):
+                w.update()
+        for frame in frames:
+            frame.show()
+            frame.raise_()
+            frame.animation.start()
 
     def paint_indicator(self, label):
         color = getattr(self, label.property("tone"))
@@ -323,7 +445,8 @@ class Theme(QObject):
             t["selectedBackground"],
             foreground(t, "selectedForeground", t["selectedBackground"]),
         )
-        self.hover, self.hover_text = (
+        self.hover, self.hover_text = self.canvas, foreground(t, "primaryText", self.canvas)
+        self.primary_hover, self.primary_hover_text = (
             t["primaryHover"],
             foreground(t, "onPrimaryHover", t["primaryHover"]),
         )
@@ -347,10 +470,23 @@ class Theme(QObject):
         self.nav_focus = detail("navigationFocus", 3)
         self.muted, self.disabled = detail("secondaryText"), detail("disabledText")
         self.gold, self.green = detail("warningForeground"), detail("successForeground")
+        self.link = foreground(t, "linkText", self.card)
+        self.link_hover = foreground(t, "linkHover", self.card)
+        self.thumb = detail("graphicAccent", 3)
 
     def css(self):
         def px(n):
             return round(n * self.font / 13)
+
+        notices = ""
+        if self.custom:
+            for tone in ("warning", "success", "error", "information"):
+                fill = self.custom[tone + "Background"]
+                text = foreground(self.custom, tone + "Foreground", fill)
+                notices += (
+                    f'QLabel[notice="{tone}"] {{ color: {text}; background: {fill}; '
+                    "padding: 3px 6px; border-radius: 4px; }\n"
+                )
 
         return f"""
         QWidget {{ color: {self.ink}; font-size: {self.font}px; }}
@@ -371,7 +507,7 @@ class Theme(QObject):
         QLabel#count {{ background: {self.field}; color: {self.placeholder}; border-radius: 9px; padding: 3px 8px; font-weight: 600; }}
         QPushButton, QLineEdit, QComboBox, QPlainTextEdit, QListWidget {{
           background: {self.control}; color: {self.button_text}; border: 1px solid {self.control_border}; border-radius: 7px;
-          padding: 0 11px; min-height: {px(32)}px; selection-background-color: {self.action}; selection-color: {self.on};
+          padding: 0 11px; min-height: {px(32)}px; selection-background-color: {self.soft}; selection-color: {self.selected_text};
         }}
         QLineEdit, QPlainTextEdit, QListWidget, QComboBox {{
             background: {self.field}; color: {self.input_text}; border-color: {self.input_border};
@@ -386,25 +522,22 @@ class Theme(QObject):
         QPushButton#flat, QPushButton#nav, QPushButton#name, QPushButton#appearance {{ background: transparent; color: {self.ink}; border-color: transparent; }}
         QPushButton#nav {{ color: {self.nav_text}; text-align: left; padding: 0 10px; min-height: {px(37)}px; }}
         QPushButton#name {{ text-align: left; font-size: {px(17)}px; font-weight: 600; padding: 0; }}
-        QPushButton#folderPath {{ text-align: right; font-size: {px(12)}px; padding: 0 2px; background: transparent; border-color: transparent; color: {readable(self.accent, self.card)}; }}
-        QPushButton#folderPath:hover {{ text-decoration: underline; }}
+        QPushButton#folderPath {{ text-align: right; font-size: {px(12)}px; padding: 0 2px; background: transparent; border-color: transparent; color: {self.link}; }}
+        QPushButton#folderPath:hover {{ text-decoration: underline; color: {self.link_hover}; }}
         QPushButton#folderPath:focus {{ border: 2px solid {self.focus}; }}
         QPushButton:hover, QPushButton#flat:hover, QPushButton#nav:hover, QPushButton#appearance:hover {{ background: {self.hover}; color: {self.hover_text}; }}
         QPushButton#name:hover {{ color: {readable(self.accent, self.card)}; }}
         QPushButton#primary {{ background: {self.action}; border-color: {self.action}; color: {self.on}; font-weight: 600; }}
-        QPushButton#primary:hover {{ background: {self.hover if self.custom else mix(self.action, self.card, 0.07)}; color: {self.hover_text if self.custom else self.on}; }}
+        QPushButton#primary:hover {{ background: {self.primary_hover}; color: {self.primary_hover_text}; }}
         QPushButton:pressed, QPushButton#primary:pressed, QPushButton#appearance:pressed, QPushButton#nav:pressed, QPushButton#flat:pressed {{ background: {self.pressed}; color: {self.pressed_text}; }}
         QPushButton:checked, QPushButton#nav:checked {{ background: {self.soft}; color: {self.selected_text}; font-weight: 600; }}
-        QPushButton#nav:hover QLabel#small {{ color: {self.hover_text}; }}
-        QPushButton#nav:pressed QLabel#small {{ color: {self.pressed_text}; }}
-        QPushButton#nav:checked QLabel#small {{ color: {self.selected_text}; }}
         QPushButton:disabled {{ background: {self.card}; color: {self.disabled}; }}
         QPushButton:focus, QPushButton#name:focus, QPushButton#flat:focus, QPushButton#nav:focus, QPushButton#appearance:focus, QLineEdit:focus, QComboBox:focus, QListWidget:focus, QPlainTextEdit:focus {{ border: 2px solid {self.focus}; }}
         QPushButton#primary:focus {{ border: 2px solid {self.on}; }}
         QPushButton#nav:focus {{ border: 2px solid {self.nav_focus}; }}
         QScrollArea {{ border: 0; }}
         QScrollBar:vertical {{ background: transparent; width: 12px; margin: 0; }}
-        QScrollBar::handle:vertical {{ background: {mix(self.muted, self.bg, 0.45)}; min-height: 32px; border-radius: 4px; margin: 0 2px; }}
+        QScrollBar::handle:vertical {{ background: {self.thumb}; min-height: 32px; border-radius: 4px; margin: 0 2px; }}
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
         QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
         QToolTip, QMenu {{ background: {self.popup}; color: {self.popup_text}; border: 1px solid {self.control_border}; padding: 5px; }}
@@ -415,6 +548,7 @@ class Theme(QObject):
         QPushButton#choice {{ background: {self.card}; border: 1px solid {self.line}; border-radius: 9px; padding: 0; }}
         QPushButton#choice:checked {{ border: 2px solid {self.accent}; }}
         QPushButton#choice:hover, QPushButton#choice:focus {{ border: 2px solid {self.focus}; }}
+        {notices}
         """
 
 

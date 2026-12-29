@@ -29,17 +29,27 @@ Removing a folder from the list only stops scanning it. Your projects stay where
 
 ### Change the appearance
 
-Use the two buttons at the top left to change the dashboard’s appearance. The **sun** means light mode and the **moon** means dark mode. Select that button to switch to the opposite standard mode, even when you are using a custom theme. Choose the **palette** and then **System Default** to follow your desktop again.
+The **sun** at the top left means light mode and the **moon** means dark mode. Click it to switch between the two versions of your theme. If you have no linked pair selected, the button switches to the opposite standard mode. Right-click or Shift-click it to restore **System Default** and follow your desktop again.
 
-The palette starts with **System Default**. To add colors of your own, use a version 2 JSON theme or collection exported from JAM Theme Builder.
+Open the **palette** beside it. The dashboard comes with 13 themes, each with a light and a dark version.
 
-1. Open the **palette**, choose **Add/remove themes**, then **Add themes…** and select one or more JSON files.
-2. Choose **Back**. Select a preview to apply its colors immediately. You can also use the arrow keys to try themes.
-3. Choose **Done** when you are happy with the colors. The dashboard remembers your selection and keeps local copies of the imported themes.
+1. Use the sun or moon **on a card** to preview its other version. The dashboard keeps its current colors. A theme with just one version shows a fixed Light or Dark label.
+2. Select the card to apply the displayed version immediately. The check mark identifies the applied version. The name at the bottom stays visible even when you preview its partner.
+3. Choose **Done** or press **Esc** to close the picker. Your choice is saved. Each time you open the picker, linked cards start in the current light or dark mode.
 
-![Color themes showing System Default and four example imports with five swatches each. Tidepool is selected.](docs/screenshots/themes.png)
+![Blueberry Dark is selected in Color themes while the Banana card previews its light version](docs/screenshots/themes.png)
 
-To remove a copy, choose **Add/remove themes**, **Remove** and **Confirm remove**. Removing the active theme returns you to **System Default**. Your original files stay intact.
+With the keyboard, use **Tab** to reach a preview button and **Space** to switch the preview. With a card focused, use the arrow keys, **Home** or **End** to select a card. **Enter** or **Space** applies the displayed version.
+
+### Add, remove or share themes
+
+Open the **palette** and choose **Add/remove themes**. Each light and dark version has its own row.
+
+- Choose **Add themes…** to import one or more JAM Theme Builder JSON files. The dashboard saves local copies, skips IDs you already have and leaves the original files alone. Choose **Close** to return to the cards.
+- Choose **Remove…**, then **Remove** to confirm. Removing the active version restores **System Default**. Its partner remains available. To restore missing built-in versions, add `app/assets/JAM Themes.json` from the dashboard folder.
+- Open **…** beside a version to export just that theme. For a linked pair you can also export both versions together or in separate files. **Export collection…** saves the entire library. Choose a new filename or an empty folder to avoid conflicts.
+
+The first upgrade to the paired picker starts with the same 13 pairs as a new installation. Earlier imports stay in your old local `appearance.json` file. You can add that file through **Add themes…** if you want those copies again. Later changes to the new library survive updates.
 
 ### Review a project
 
@@ -91,8 +101,8 @@ Keep the lowercase `app` folder beside the launcher. It contains the program's s
 | A project is missing | Check **Manage folders**, clear the search and select **All projects**. Add the project folder directly. The scan looks up to four levels deep for Git, a README, common project files or recognized starting files. It skips linked folders, build output and dependency folders. |
 | A scan looks incomplete | Open **Scan notes** if shown and read the notes on the project. A scan can find up to 500 projects. Very large folders and files are checked only in part. Try a smaller folder. |
 | A preview is missing | Check the image opens locally. Use a PNG, JPEG or WebP file of at most 16 MiB and 22 million pixels. The dashboard keeps up to 12 previews per project. |
-| A theme is missing | Check that the file is a JAM version 2 JSON export of at most 2 MiB. The dashboard skips themes already in your library and stores up to 256 themes. The pictured examples are sample imports. |
-| The sun or moon is unavailable | Windows contrast themes take priority. When you leave high contrast, the dashboard restores your choice. |
+| A theme is missing | Choose a valid JAM Theme Builder JSON file up to 16 MiB. Older version 2 files also work. Check both versions of a linked card. If another window changed the library, restart before trying again. |
+| My colors do not appear | System high contrast takes priority. When you leave high contrast, the dashboard restores your choice. |
 | Git is unavailable or looks different | Refresh and check the repository in your Git app. A slow query, unusual repository layout or external configuration can prevent a check. Personal Git settings and filters may give different results in other tools. |
 | A launch fails | Check the file still exists inside the project and matches this operating system. Choose it again in **Launch settings**. Scripts, shortcuts, symbolic links and junctions are unsupported. |
 | The app will not open | Restore the complete matching `app` folder beside the launcher. On Linux, check execute permission and your desktop's Qt runtime requirements. |

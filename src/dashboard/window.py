@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QIcon, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QGridLayout,
+    QLabel,
     QLineEdit,
     QListWidget,
     QMainWindow,
@@ -38,7 +39,7 @@ from .preview import load_image
 from .scan import Scan
 from .theme import box, button, icon, label, paint_icon, system_colors, theme
 from .theme_library import ThemeLibrary
-from .theme_picker import ThemePicker
+from .theme_picker import ThemePicker, tooltip
 from .views import Detail, Tile, divider
 
 
@@ -47,6 +48,8 @@ def message(owner, title, text):
     dlg.setWindowTitle(title)
     dlg.setTextFormat(Qt.TextFormat.PlainText)
     dlg.setText(text)
+    if body := dlg.findChild(QLabel, "qt_msgbox_label"):
+        body.setProperty("notice", "information" if title == "Scan notes" else "error")
     dlg.exec()
     dlg.deleteLater()
 
@@ -60,6 +63,8 @@ def launch_prompt(owner, program):
         f"\n\nProgram\n{program}\n\nWorking folder\n{program.parent}"
     )
     dlg.setIcon(QMessageBox.Icon.Warning)
+    if body := dlg.findChild(QLabel, "qt_msgbox_label"):
+        body.setProperty("notice", "warning")
     dlg.setStandardButtons(QMessageBox.StandardButton.Cancel)
     launch = dlg.addButton("Launch", QMessageBox.ButtonRole.AcceptRole)
     dlg.setDefaultButton(QMessageBox.StandardButton.Cancel)
@@ -178,11 +183,32 @@ class Dashboard(QMainWindow):
         if system_colors() != theme.signature:
             self.apply_appearance()
 
-    def toggle_mode(self):
-        if theme.high:
-            return
+    def eventFilter(self, watched, event):
+        if watched is self.mode_button:
+            if (
+                event.type() == QEvent.Type.MouseButtonPress
+                and event.button() == Qt.MouseButton.RightButton
+            ):
+                self.toggle_mode(reset=True)
+                return True
+            if event.type() == QEvent.Type.ContextMenu:
+                return True
+        return super().eventFilter(watched, event)
+
+    def opposite(self):
+        current = self.library.current
+        return self.library.partner(current) if current else None
+
+    def toggle_mode(self, *, reset=False):
+        other = self.opposite()
+        if reset or QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier:
+            key = "system"
+        elif other:
+            key = "theme:" + other.id
+        else:
+            key = "light" if theme.dark else "dark"
         try:
-            self.library.select("light" if theme.dark else "dark")
+            self.library.select(key)
         except ValueError as error:
             message(self, "Appearance unavailable", str(error))
             return
@@ -195,22 +221,30 @@ class Dashboard(QMainWindow):
         self.palette_button.setFocus()
 
     def sync_appearance(self):
-        self.mode_button.setEnabled(not theme.high)
         self.mode_button.setProperty("glyph", "moon" if theme.dark else "sun")
-        tip = (
-            "High contrast is active"
-            if theme.high
-            else ("Dark mode · Switch to light" if theme.dark else "Light mode · Switch to dark")
-        )
-        self.mode_button.setToolTip(tip)
-        self.mode_button.setAccessibleName(tip)
+        source = "System Default" if self.library.selected == "system" else "Manual"
+        if theme.custom:
+            source = theme.custom.name
+        if theme.high:
+            source = "High contrast"
+        state = f"App appearance: {'Dark' if theme.dark else 'Light'} ({source})"
+        other = self.opposite()
+        target = "light mode" if theme.dark else "dark mode"
+        if other:
+            target = f"{other.name} ({'Dark' if other.dark else 'Light'})"
+        help_text = f"Click to switch to {target}. Right-click or Shift-click to restore System Default."
+        if theme.high:
+            help_text += " High contrast takes priority."
+        self.mode_button.setToolTip(tooltip(state + "\n" + help_text))
+        self.mode_button.setAccessibleName(state)
+        self.mode_button.setAccessibleDescription(help_text)
         paint_icon(self.mode_button)
         self.search_icon.setIcon(icon("search", theme.placeholder))
 
     def apply_appearance(self):
         # Recolor in place to keep focus, search selection, scroll and gallery position.
         previous = theme.scale, theme.font
-        theme.apply(self.forced, self.library)
+        theme.apply(self.forced, self.library, transition=True)
         if previous != (theme.scale, theme.font):
             path = self.detail.item.path if self.detail else None
             index = self.detail.index if self.detail else 0
@@ -248,6 +282,7 @@ class Dashboard(QMainWindow):
         header.setContentsMargins(21, 13, 21, 13)
         pair = box(gap=3)
         self.mode_button = button("", "moon", self.toggle_mode, role="appearance", size=20)
+        self.mode_button.installEventFilter(self)
         self.palette_button = button(
             "", "palette", self.show_themes, "Color themes and System Default", "appearance", 20
         )

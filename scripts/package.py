@@ -1,6 +1,7 @@
 """Create a portable archive and exercise its extracted copy outside the checkout."""
 
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -12,10 +13,10 @@ from pathlib import Path
 from build import LAUNCHER, NAME, PLATFORM, ROOT, WINDOWS, validate
 
 SCREENSHOTS = {
-    "details.png": "389681dbb60fde15027b68c42a5012b329427e648f3e29bffa8e75afd016f478",
-    "launch.png": "ab819a536ed3cb0e82bb1c404575b93a81687efbce847cdcfbbc592f26e76a76",
-    "overview.png": "0ee264cef1b0fad35c071f28fcaceafd8f77404b0e8b8ddfcd62747a1ba07ed4",
-    "themes.png": "c8176261bbc1956d3569fc5e915580d7d71a75d323e5d65bade179f8c853c616",
+    "details.png": "dc9c3b8b35c60d6a0059ba1937bb204d9161ce8a39fa713759746e74cc0698be",
+    "launch.png": "99517bbc93f8ea00713fdc4abc3cf509c369bcd3bb3293c8bb7289f739a1cebe",
+    "overview.png": "e183b3620abf6262490a8c2fdc31b2ce0f0a7ec40d571399f63460972ecad8a6",
+    "themes.png": "31edeca71f71c953d69a2c5f3a174b01e5e4cb0debc18fbf0515f2743bc6a06a",
 }
 
 
@@ -27,7 +28,17 @@ def digest(path):
 def resources(folder):
     app = folder / "app"
     for item in folder.rglob("*"):
-        if item.name.lower() in {".git", "settings.json", "appearance.json", ".env", ".ssh"}:
+        if item.name.lower() in {
+            ".git",
+            "settings.json",
+            "appearance.json",
+            "appearance.dat",
+            "appearance.lock",
+            "color-themes.json",
+            "color-themes.pre-jam.json",
+            ".env",
+            ".ssh",
+        }:
             raise ValueError(f"Unexpected local data: {item.name}")
         if item.is_symlink() and (
             os.path.isabs(os.readlink(item))
@@ -37,7 +48,13 @@ def resources(folder):
     for name, expected in SCREENSHOTS.items():
         if digest(app / "docs/screenshots" / name) != expected:
             raise ValueError(f"Review changed screenshot before distribution: {name}")
-    for name in ("README.md", "LICENSE", "assets/dashboard.svg", "THIRD-PARTY-NOTICES.txt"):
+    for name in (
+        "README.md",
+        "LICENSE",
+        "assets/dashboard.svg",
+        "assets/JAM Themes.json",
+        "THIRD-PARTY-NOTICES.txt",
+    ):
         if digest(app / name) != digest(ROOT / name):
             raise ValueError(f"Resource mismatch: {name}")
     for name in ("GPL-3.txt", "LGPL-3.txt"):
@@ -98,11 +115,19 @@ def main():
         profile = home / NAME / "settings.json"
         profile.parent.mkdir(parents=True)
         profile.write_bytes(b'{"roots":[]}')
+        legacy = profile.with_name("appearance.json")
+        defaults = json.loads((ROOT / "assets/JAM Themes.json").read_bytes())
+        old = dict(defaults["themes"][0], id="legacy", name="Old copy", schemaVersion=2)
+        previous = json.dumps({"schemaVersion": 2, "selected": "legacy", "themes": [old]}).encode()
+        legacy.write_bytes(previous)
         (target / NAME).rename(target / "previous")
         shutil.copytree(target / "previous", target / NAME, symlinks=True)
         smoke(target / NAME, home)
-        if profile.read_bytes() != b'{"roots":[]}':
+        if profile.read_bytes() != b'{"roots":[]}' or legacy.read_bytes() != previous:
             raise ValueError("Profile changed during replacement")
+        saved = json.loads(profile.with_name("color-themes.json").read_bytes())
+        if saved["Source"] != defaults["Source"] or saved["themes"] != defaults["themes"]:
+            raise ValueError("Packaged upgrade did not install the complete JAM Themes library")
     checksum = digest(archive)
     print(checksum, archive.name)
     if os.getenv("GITHUB_OUTPUT"):
