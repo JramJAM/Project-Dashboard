@@ -1,4 +1,4 @@
-"""Dashboard's private palette library and JAM Theme Builder interchange format."""
+"""Independent installed and personal collections in JAM Theme Builder format."""
 
 import json
 import os
@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+from PySide6.QtCore import QLockFile
+
 from .catalog import resource
 
 BUNDLED = resource("assets/JAM Themes.json")
@@ -19,7 +21,6 @@ _SOURCE = "https://github.com/JramJAM"
 _MAX_BYTES = 16 * 1024 * 1024
 _DEFAULT_OPACITY = Decimal("0.48")
 _STATES = ("hover", "pressed", "selected", "focus", "disabled")
-_PRIVATE = ("jamDashboardThemes", "jamDefaultThemes", "jamThemeLinks", "jamThemeNames")
 ROLES = tuple(
     (
         "appBackground navigationBackground surface alternateSurface elevatedSurface "
@@ -251,7 +252,7 @@ def _optional(path):
 
 @contextmanager
 def _writer_lock(directory: Path):
-    # A stable sibling locks both private files, which are replaced atomically.
+    # Serialize preference and ownership checks across windows in this profile.
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     lock_path = directory / "appearance.lock"
     if directory.is_symlink() or directory.is_junction() or lock_path.is_symlink():
@@ -289,7 +290,7 @@ def _create(temp: Path, path: Path):
 
 def _check_snapshot(path, expected):
     if _optional(path) != expected:
-        raise ValueError("Saved themes changed in another window. Restart before changing themes.")
+        raise ValueError("Saved themes changed. Close and reopen Color themes before editing.")
 
 
 def _write(path, data, expected):
@@ -298,8 +299,11 @@ def _write(path, data, expected):
         if expected is None:
             _create(temp, path)
         else:
-            if not path.stat().st_mode & 0o222:
-                raise ValueError("The saved file is read-only. Check your profile permissions.")
+            mode = path.stat().st_mode
+            if not mode & 0o222:
+                raise ValueError(f"{path.name} is read-only. Check file permissions.")
+            if os.name != "nt":
+                temp.chmod(mode & 0o777)
             os.replace(temp, path)
 
 
@@ -343,79 +347,96 @@ def _export(files):
         raise ValueError(message) from None
 
 
+class _Collection:
+    """Snapshot of one file. Errors are local to that file and never authorize replacement."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.raw = None
+        self.themes: tuple[JamTheme, ...] = ()
+        self.metadata = {}
+        self.error = ""
+        try:
+            self.raw = _optional(path)
+            if self.raw is not None:
+                self.themes, self.metadata = _parse(self.raw)
+        except (ValueError, OSError):
+            self.error = f"Cannot read {path.name}. Repair the file and reopen Color themes."
+
+    def check(self):
+        if self.error and self.raw is None:
+            # An inaccessible sibling may have been repaired since the picker opened.
+            if _Collection(self.path).error:
+                return
+            raise ValueError("Theme files changed. Close and reopen Color themes.")
+        _check_snapshot(self.path, self.raw)
+
+    def save(self, entries):
+        if self.error:
+            raise ValueError(self.error)
+        data = _serialize(entries, self.metadata)
+        _write(self.path, data, self.raw)
+        self.raw, self.themes = data, entries
+
+
+@contextmanager
+def _default_lock(path):
+    # The same portable installation may be shared by different user profiles.
+    lock = QLockFile(str(path) + ".lock")
+    if not lock.tryLock(0):
+        raise ValueError(
+            "The installed themes are busy or read-only. Check permissions and reopen Color themes."
+        )
+    try:
+        yield
+    finally:
+        lock.unlock()
+
+
 class ThemeLibrary:
     def __init__(self, directory: Path):
-        self._path = directory / "color-themes.json"
         self._preference = directory / "appearance.dat"
-        self._snapshot = self._choice = None
-        self._metadata = {}
-        self.themes: tuple[JamTheme, ...] = ()
+        self._personal_path = directory / "User Themes.json"
+        self.defaults = self.personal = None
+        self.reload()
+
+    @property
+    def warning(self):
+        return " ".join(filter(None, (self.defaults.error, self.personal.error, self._notice)))
+
+    def reload(self):
+        defaults = _Collection(BUNDLED)
+        personal = _Collection(self._personal_path)
+        # Keep the open picker's focus and card objects when the files are unchanged.
+        if any(
+            old is None or (old.path, old.raw, old.error) != (new.path, new.raw, new.error)
+            for old, new in ((self.defaults, defaults), (self.personal, personal))
+        ):
+            self.defaults, self.personal = defaults, personal
+            self._merge()
         self.selected = "system"
-        self.warning = ""
-        self._blocked = False
+        self._notice = ""
+        self._choice = None
         try:
-            self._snapshot = _optional(self._path)
             self._choice = _optional(self._preference)
-            if self._snapshot is not None:
-                installed, metadata = _parse(self._snapshot)
-                if "jamDashboardThemes" in metadata:
-                    version = metadata["jamDashboardThemes"]
-                    if type(version) is not int or version != 1:
-                        raise ValueError("Unsupported palette library version.")
-                    self.themes, self._metadata = installed, metadata
-            self._defaults()
-        except (OSError, ValueError):
-            self._blocked = True
-            self.warning = (
-                "Could not load or save color themes. Check color-themes.json, the bundled "
-                "JAM Themes.json and profile permissions, then restart."
-            )
-        self._index = {_id_key(t.id): t for t in self.themes}
-        if self._choice is not None:
-            try:
+            if self._choice is not None:
                 self.selected = self._resolve(_decode(self._choice))
-            except ValueError:
-                if not self.warning:
-                    self.warning = "The selected color theme is unavailable. Using System Default."
+        except (OSError, ValueError):
+            self._notice = "The selected appearance is unavailable. Using System Default."
 
-    def _defaults(self):
-        bundled, metadata = _parse(_read(BUNDLED))
-        if not bundled:
-            raise ValueError("Missing bundled themes.")
-        if not self._metadata:
-            # First installation of this generation. Never import the old Dashboard
-            # collection, even when an old theme used a bundled ID.
-            self.themes = bundled
-            self._metadata = dict(
-                metadata,
-                jamDashboardThemes=1,
-                jamThemeLinks=True,
-                jamThemeNames=True,
-                jamDefaultThemes=[t.id for t in bundled],
-            )
-            selected = "system"
-            if self._choice is None:
-                try:
-                    legacy = _decode(_read(self._path.with_name("appearance.json")))
-                    if isinstance(legacy, dict) and legacy.get("selected") in _STANDARD:
-                        selected = legacy["selected"]
-                except (OSError, ValueError):
-                    pass
-            self._save(self.themes, selected if selected != "system" else None, initialize=True)
-            return
+    def _merge(self):
+        # Keep source order for exports. Personal records replace matching IDs in place.
+        self._index = {}
+        self._owners = {}
+        for source in (self.defaults, self.personal):
+            for entry in source.themes:
+                key = _id_key(entry.id)
+                self._index[key] = entry
+                self._owners[key] = source
+        self.themes = tuple(self._index.values())
 
-        # An offered ID stays marked after deletion. Only future, previously
-        # unseen bundled IDs can be appended to this generation.
-        seen = self._metadata.get("jamDefaultThemes")
-        if not isinstance(seen, list) or not all(isinstance(key, str) for key in seen):
-            raise ValueError("Invalid bundled theme history.")
-        known = {_id_key(key) for key in seen}
-        installed = {_id_key(t.id) for t in self.themes}
-        new = tuple(t for t in bundled if _id_key(t.id) not in known)
-        if new:
-            seen.extend(t.id for t in new)
-            updated = self.themes + tuple(t for t in new if _id_key(t.id) not in installed)
-            self._save(updated)
+    def owner(self, entry):
+        return self._owners[_id_key(entry.id)]
 
     def _find(self, key: str) -> JamTheme | None:
         return self._index.get(_id_key(key))
@@ -454,18 +475,62 @@ class ThemeLibrary:
         return sorted(result, key=lambda t: t.name.casefold())
 
     def select(self, key: str) -> None:
-        self._save(selected=self._resolve(key))
+        selected = self._resolve(key)
+        try:
+            with _writer_lock(self._preference.parent):
+                if selected.startswith("theme:"):
+                    entry = self._find(selected[6:])
+                    self.owner(entry).check()
+                    if self.owner(entry) is self.defaults:
+                        self.personal.check()
+                self._remember(selected)
+        except OSError:
+            raise ValueError(
+                "Could not save the appearance. Check profile permissions and reopen Color themes."
+            ) from None
+
+    def _remember(self, selected):
+        data = _encode(selected).encode()
+        _write(self._preference, data, self._choice)
+        self._choice = data
+        self.selected = selected
+        self._notice = ""
 
     def remove(self, id: str) -> None:
         entry = self._find(id)
         if entry is None:
             raise ValueError("Choose a theme in your library.")
-        remaining = tuple(t for t in self.themes if t is not entry)
-        self._save(remaining, "system" if self.current is entry else None)
+        source = self.owner(entry)
+        active = self.current is entry
+        try:
+            with ExitStack() as locks:
+                locks.enter_context(_writer_lock(self._preference.parent))
+                if source is self.defaults:
+                    locks.enter_context(_default_lock(source.path))
+                    # A new personal override would make this the wrong deletion target.
+                    self.personal.check()
+                if active:
+                    _check_snapshot(self._preference, self._choice)
+                    if self._choice is not None and not self._preference.stat().st_mode & 0o222:
+                        raise ValueError("The appearance preference is read-only.")
+                source.save(tuple(t for t in source.themes if t is not entry))
+                self._merge()
+                if active:
+                    self.selected = "system"
+                    try:
+                        self._remember("system")
+                    except (OSError, ValueError):
+                        self._notice = "Theme removed, but System Default could not be saved."
+        except OSError:
+            raise ValueError(
+                f"Cannot update {source.path.name}. Check write permissions and reopen Color themes."
+            ) from None
 
     def import_file(self, path: Path) -> tuple[int, int]:
         if path.suffix.lower() != ".json":
             raise ValueError("Choose a local JSON file.")
+        if self.personal.error:
+            raise ValueError(self.personal.error)
         try:
             incoming, _ = _parse(_read(path), single=True)
         except OSError:
@@ -474,15 +539,41 @@ class ThemeLibrary:
             ) from None
         if not incoming:
             raise ValueError("This collection has no themes.")
-        # Collection metadata belongs to its original file. Only records travel.
-        added = tuple(t for t in incoming if self._find(t.id) is None)
+        # Only new personal IDs or distinct overrides are imported. Reimporting an
+        # unchanged JAM collection must not turn it into permanent personal copies.
+        added = []
+        for item in incoming:
+            existing = self._find(item.id)
+            if existing is None or (self.owner(existing) is self.defaults and item != existing):
+                added.append(item)
         if added:
-            self._save(self.themes + added)
+            try:
+                with _writer_lock(self._preference.parent):
+                    self.personal.save(self.personal.themes + tuple(added))
+                    self._merge()
+                    self.selected = self._resolve(self.selected)
+            except OSError:
+                raise ValueError(
+                    "Cannot save User Themes.json. Check profile permissions and reopen Color themes."
+                ) from None
         return len(added), len(incoming) - len(added)
 
-    def _export_data(self, entries):
-        metadata = {k: v for k, v in self._metadata.items() if k not in _PRIVATE}
+    def _export_data(self, entries, *, whole=False):
+        owners = {self.owner(t) for t in entries}
+        if whole or len(owners) > 1:
+            metadata = {**self.defaults.metadata, **self.personal.metadata}
+        else:
+            metadata = next(iter(owners)).metadata
         return _serialize(entries, metadata)
+
+    def _export(self, files):
+        try:
+            protected = {self.defaults.path.resolve(), self.personal.path.resolve()}
+            if any(path.resolve() in protected for path, _ in files):
+                raise ValueError("Choose a destination outside the two working theme files.")
+        except (OSError, RuntimeError):
+            raise ValueError("Choose a valid export location.") from None
+        _export(files)
 
     def export_file(self, path: Path, entries: Iterable[JamTheme]) -> None:
         whole = entries is self.themes
@@ -496,7 +587,7 @@ class ThemeLibrary:
             raise ValueError("Select the themes again before exporting.")
         if not whole and len(items) == 2 and self.partner(items[0]) is items[1]:
             items = sorted(items, key=lambda t: t.dark)
-        _export([(path, self._export_data(items))])
+        self._export([(path, self._export_data(items, whole=whole))])
 
     def export_separate(self, folder: Path, entry: JamTheme) -> None:
         other = self.partner(entry)
@@ -511,50 +602,4 @@ class ThemeLibrary:
             if not _valid_name(name):
                 raise ValueError("A theme name cannot be used as a filename. Export it individually.")
             files.append((folder / (name + ".json"), self._export_data([item])))
-        _export(files)
-
-    def _save(
-        self, themes: tuple[JamTheme, ...] | None = None, selected: str | None = None, *, initialize=False
-    ) -> None:
-        if self._blocked:
-            raise ValueError(self.warning)
-        try:
-            with _writer_lock(self._path.parent):
-                _check_snapshot(self._path, self._snapshot)
-                _check_snapshot(self._preference, self._choice)
-                if initialize and self._snapshot is not None:
-                    # Protect an unversioned file at the new location as well.
-                    backup = self._path.with_suffix(".pre-jam.json")
-                    if _optional(backup) != self._snapshot:
-                        _write(backup, self._snapshot, None)
-                if (
-                    selected is not None
-                    and self._choice is not None
-                    and not self._preference.stat().st_mode & 0o222
-                ):
-                    raise ValueError("The appearance preference is read-only.")
-                if themes is not None:
-                    data = _serialize(themes, self._metadata)
-                    _write(self._path, data, self._snapshot)
-                    self._snapshot = data
-                    self.themes = themes
-                    self._index = {_id_key(t.id): t for t in themes}
-                if selected is not None:
-                    choice = _encode(selected).encode()
-                    try:
-                        _write(self._preference, choice, self._choice)
-                    except (OSError, ValueError):
-                        if themes is None:
-                            raise
-                        # The active entry has already been removed. A stale ID
-                        # will also resolve to System Default on the next launch.
-                        self.selected = selected
-                        self.warning = "Themes saved, but the appearance preference could not be updated."
-                        return
-                    self._choice = choice
-                    self.warning = ""
-                    self.selected = selected
-        except OSError:
-            raise ValueError(
-                "Could not save the theme change. Check your profile permissions and try again."
-            ) from None
+        self._export(files)

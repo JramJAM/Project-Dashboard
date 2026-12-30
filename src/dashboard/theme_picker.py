@@ -396,9 +396,18 @@ class ThemePicker(PaletteDialog):
     def showEvent(self, event):
         super().showEvent(event)
         self.previews.clear()
-        self.refresh()
+        previous = self.library.selected, self.library.current
+        self.library.reload()
+        self.sync_library(previous)
         selected = next((c for c in self.choices if c.isChecked()), self.choices[0])
         selected.setFocus()
+
+    def sync_library(self, previous):
+        if previous != (self.library.selected, self.library.current):
+            self.owner.apply_appearance()
+        else:
+            self.owner.sync_appearance()
+            self.refresh()
 
     def eventFilter(self, watched, event):
         if event.type() == QEvent.Type.Resize and watched is self.scroll.viewport():
@@ -469,7 +478,8 @@ class ThemeRow(QFrame):
         row = box(self, False, 10, 6)
         captions = box(vertical=True, gap=2)
         title = line(entry.name)
-        detail = f"{mode(entry)} · {line(entry.id)}"
+        source = manager.library.owner(entry).path.name
+        detail = f"{mode(entry)} · {source} · {line(entry.id)}"
         for text, role in ((title, ""), (detail, "small")):
             caption = label(text, role)
             caption.setToolTip(tooltip(text))
@@ -479,7 +489,7 @@ class ThemeRow(QFrame):
         self.export = command("…", None)
         self.remove = command("Remove…", lambda: manager.request_removal(entry))
         for control, verb in ((self.export, "Export"), (self.remove, "Remove")):
-            name = f"{verb} {title}, {mode(entry)} ({line(entry.id)})"
+            name = f"{verb} {title}, {mode(entry)} ({line(entry.id)}) · {source}"
             control.setAccessibleName(name)
             control.setToolTip(tooltip(name))
             row.addWidget(control)
@@ -496,7 +506,7 @@ class ThemeRow(QFrame):
 
 
 class ThemeManager(PaletteDialog):
-    """Manage each variant independently in collection order, preserving the original files."""
+    """Show each variant and confirm removal from its owning file."""
 
     def __init__(self, picker):
         super().__init__(picker)
@@ -508,7 +518,7 @@ class ThemeManager(PaletteDialog):
         layout.addWidget(label("Your themes", "heading"))
         layout.addWidget(
             label(
-                "Add a JSON theme or collection. Dashboard skips existing IDs and leaves the original file unchanged.",
+                "Add themes to User Themes.json. A personal theme with the same ID takes priority. Removing a version changes the file shown on its row.",
                 "muted",
                 True,
             )
@@ -520,7 +530,7 @@ class ThemeManager(PaletteDialog):
         actions.addWidget(self.export_all)
         actions.addStretch()
         layout.addLayout(actions)
-        self.scroll = scroller("Imported themes")
+        self.scroll = scroller("Color themes")
         layout.addWidget(self.scroll, 1)
         self.confirm = QWidget()
         confirm = box(self.confirm, True, gap=8)
@@ -549,7 +559,8 @@ class ThemeManager(PaletteDialog):
         page = QWidget(objectName="base")
         rows = box(page, True, gap=6)
         rows.setContentsMargins(0, 0, 6, 0)
-        self.rows = [ThemeRow(self, entry) for entry in self.library.themes]
+        ordered = sorted(self.library.themes, key=lambda entry: entry.name.casefold())
+        self.rows = [ThemeRow(self, entry) for entry in ordered]
         for row in self.rows:
             rows.addWidget(row)
         rows.addStretch()
@@ -580,7 +591,10 @@ class ThemeManager(PaletteDialog):
     def request_removal(self, entry):
         self.pending = entry
         self.confirm.show()
-        prompt = f"Remove “{line(entry.name)}” ({mode(entry)}) from your color themes?"
+        source = self.library.owner(entry)
+        prompt = f"Remove “{line(entry.name)}” ({mode(entry)}) from {source.path.name}?"
+        if source is self.library.defaults:
+            prompt += " This changes the installed collection for everyone using this copy."
         if entry is self.library.current:
             prompt += " This will restore System Default."
         feedback(self.prompt, prompt, "warning")
@@ -594,16 +608,13 @@ class ThemeManager(PaletteDialog):
         if not self.pending:
             return
         active = self.pending is self.library.current
+        previous = self.library.selected, self.library.current
         try:
             self.library.remove(self.pending.id)
         except ValueError as error:
             self.reset(str(error), "error")
             return
-        if active:
-            self.picker.owner.apply_appearance()
-        else:
-            self.picker.owner.sync_appearance()
-            self.picker.refresh()
+        self.picker.sync_library(previous)
         self.populate()
         self.reset("Theme removed. System Default selected." if active else "Theme removed.", "success")
 
@@ -617,6 +628,7 @@ class ThemeManager(PaletteDialog):
         )
         if not paths:
             return
+        previous = self.library.selected, self.library.current
         added = skipped = 0
         errors = []
         for path in paths:
@@ -628,8 +640,7 @@ class ThemeManager(PaletteDialog):
                 errors.append(str(error))
         parts = []
         if added:
-            self.picker.owner.sync_appearance()
-            self.picker.refresh()
+            self.picker.sync_library(previous)
             self.populate()
             parts.append(f"Added {added} theme" + ("." if added == 1 else "s."))
         if skipped:

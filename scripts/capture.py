@@ -325,7 +325,7 @@ def capture(destination):
         picker.resize(1056, 716)
         picker.show()
         wait()
-        assert len(picker.choices) == 14
+        assert len(picker.choices) == 1 + len(library.cards(True, {}))
         banana = next(c for c in picker.choices if c.title == "Banana")
         banana.variant.click()
         assert not banana.entry.dark and theme.custom == blue

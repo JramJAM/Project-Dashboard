@@ -1,7 +1,6 @@
 """Create a portable archive and exercise its extracted copy outside the checkout."""
 
 import hashlib
-import json
 import os
 import shutil
 import subprocess
@@ -34,6 +33,8 @@ def resources(folder):
             "appearance.json",
             "appearance.dat",
             "appearance.lock",
+            "user themes.json",
+            "jam themes.json.lock",
             "color-themes.json",
             "color-themes.pre-jam.json",
             ".env",
@@ -63,8 +64,6 @@ def resources(folder):
 
 
 def smoke(folder, home):
-    resources(folder)
-    validate(folder)
     if WINDOWS:
         from check_windows import check
 
@@ -116,18 +115,31 @@ def main():
         profile.parent.mkdir(parents=True)
         profile.write_bytes(b'{"roots":[]}')
         legacy = profile.with_name("appearance.json")
-        defaults = json.loads((ROOT / "assets/JAM Themes.json").read_bytes())
-        old = dict(defaults["themes"][0], id="legacy", name="Old copy", schemaVersion=2)
-        previous = json.dumps({"schemaVersion": 2, "selected": "legacy", "themes": [old]}).encode()
+        combined = profile.with_name("color-themes.json")
+        personal = profile.with_name("User Themes.json")
+        previous = b'{"themes":[],"selected":"dark"}'
         legacy.write_bytes(previous)
+        combined.write_bytes(previous)
         (target / NAME).rename(target / "previous")
         shutil.copytree(target / "previous", target / NAME, symlinks=True)
+        resources(target / NAME)
+        validate(target / NAME)
         smoke(target / NAME, home)
-        if profile.read_bytes() != b'{"roots":[]}' or legacy.read_bytes() != previous:
+        resources(target / NAME)
+        if personal.exists():
+            raise ValueError("Startup unexpectedly created a personal theme file")
+        # Exercise a missing installed collection in this disposable extraction only.
+        installed = target / NAME / "app/assets/JAM Themes.json"
+        installed.rename(target / "detached.json")
+        sample = (target / "detached.json").read_bytes()
+        personal.write_bytes(sample)
+        smoke(target / NAME, home)
+        if installed.exists() or personal.read_bytes() != sample:
+            raise ValueError("Startup regenerated defaults or changed personal themes")
+        if profile.read_bytes() != b'{"roots":[]}' or any(
+            path.read_bytes() != previous for path in (legacy, combined)
+        ):
             raise ValueError("Profile changed during replacement")
-        saved = json.loads(profile.with_name("color-themes.json").read_bytes())
-        if saved["Source"] != defaults["Source"] or saved["themes"] != defaults["themes"]:
-            raise ValueError("Packaged upgrade did not install the complete JAM Themes library")
     checksum = digest(archive)
     print(checksum, archive.name)
     if os.getenv("GITHUB_OUTPUT"):

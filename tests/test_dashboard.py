@@ -118,6 +118,28 @@ class DashboardTests(unittest.TestCase):
         theme.apply(False)
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         file = self.root / "settings.json"
+        # All picker actions, including default removal, must stay in the disposable tree.
+        self.bundle = self.root / "JAM Themes.json"
+        self.enterContext(patch("dashboard.theme_library.BUNDLED", self.bundle))
+        self.defaults = [
+            dict(
+                name=name,
+                id=f"{name}-{mode}",
+                appearance=mode,
+                pairedThemeId=f"{name}-{other}",
+                swatches=dict(
+                    s1="#f8f8f8" if mode == "light" else "#112233",
+                    s2="#265588",
+                    s3="#445566",
+                    s4="#778899",
+                    s5="#abcdef",
+                ),
+                roles=dict.fromkeys(ROLES, "s1"),
+            )
+            for name in ("Strawberry", "Banana", "Apple")
+            for mode, other in (("light", "dark"), ("dark", "light"))
+        ]
+        self.bundle.write_text(json.dumps({"themes": self.defaults}))
         folder = self.root / "Portfolio"
         self.project = folder / "Studio"
         shots = self.project / "docs/screenshots"
@@ -531,7 +553,7 @@ class DashboardTests(unittest.TestCase):
         manager.remove.click()
         self.assertEqual(w.library.selected, "system")
         self.assertIsNone(theme.custom)
-        self.assertEqual(len(ThemeLibrary(self.root).themes), 27)
+        self.assertEqual(len(ThemeLibrary(self.root).themes), len(self.defaults) + 1)
         self.assertNotIn("lake", picker.card_for)
         self.assertEqual(source.read_bytes(), original)
         manager.done_button.click()
@@ -545,7 +567,7 @@ class DashboardTests(unittest.TestCase):
         picker.resize(1056, 730)
         picker.show()
         self.wait()
-        self.assertEqual(len(picker.choices), 14)
+        self.assertEqual(len(picker.choices), 1 + len(self.defaults) // 2)
         self.assertEqual(picker.columns, 3)
         system, apple, banana = picker.choices[:3]
         self.assertTrue(system.isChecked())
@@ -592,19 +614,67 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(ThemeLibrary(self.root).selected, "system")
         self.assertEqual(before, w.prefs.file.read_bytes())
 
+    def test_picker_reopen_tracks_both_sources_and_active_colors(self):
+        w = self.w
+        picker = ThemePicker(w)
+        picker.show()
+        picker.card_for["Apple-light"].click()
+        picker.accept()
+        apple = dict(
+            self.defaults[-2], name="Renamed", swatches=dict(self.defaults[-2]["swatches"], s1="#f9f7e3")
+        )
+        self.bundle.write_text(json.dumps({"themes": [apple]}))
+        picker.show()
+        self.wait()
+        self.assertEqual([c.title for c in picker.choices], ["System Default", "Renamed"])
+        self.assertEqual(theme.card, "#F9F7E3")
+        self.assertIsNone(picker.choices[1].variant)
+        manager = ThemeManager(picker)
+        manager.show()
+        manager.rows[0].remove.click()
+        self.assertIn("JAM Themes.json", manager.prompt.text())
+        manager.cancel.click()
+        override = dict(
+            apple, id="APPLE-LIGHT", name="Personal", swatches=dict(apple["swatches"], s1="#ddeeff")
+        )
+        incoming = self.root / "import.json"
+        incoming.write_text(json.dumps(override))
+        with patch(
+            "dashboard.theme_picker.QFileDialog.getOpenFileNames", return_value=([str(incoming)], "")
+        ):
+            manager.add_button.click()
+        self.assertEqual(theme.card, "#DDEEFF")
+        self.assertEqual(picker.summary, "Personal selected.")
+        manager.rows[0].remove.click()
+        self.assertIn("User Themes.json", manager.prompt.text())
+        manager.cancel.click()
+        manager.accept()
+        picker.accept()
+        self.bundle.unlink()
+        picker.show()
+        self.assertEqual(picker.summary, "Personal selected.")
+        picker.accept()
+        (self.root / "User Themes.json").write_text('{"themes":[]}')
+        picker.show()
+        self.assertEqual(len(picker.choices), 1)
+        self.assertIsNone(theme.custom)
+        self.assertEqual(w.library.selected, "system")
+        self.assertFalse(self.bundle.exists())
+        picker.accept()
+
     def test_palette_manager_export_actions(self):
         picker = ThemePicker(self.w)
         picker.show()
         manager = ThemeManager(picker)
         manager.show()
-        self.assertEqual(len(manager.rows), 26)
+        self.assertEqual(len(manager.rows), len(self.defaults))
         self.assertTrue(picker._scrim.isVisible())
-        row = manager.rows[1]
+        row = next(r for r in manager.rows if r.entry.id == "Strawberry-dark")
         together, separate, _, single = row.export.menu().actions()
         for name, trigger, count in (
             ("one", single.trigger, 1),
             ("both", together.trigger, 2),
-            ("all", manager.export_all.click, 26),
+            ("all", manager.export_all.click, len(self.defaults)),
         ):
             target = self.root / (name + ".json")
             with patch(

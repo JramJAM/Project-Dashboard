@@ -1,11 +1,10 @@
-import hashlib
 import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from dashboard.theme_library import BUNDLED, ROLES, ThemeLibrary, default_filename
+from dashboard.theme_library import ROLES, ThemeLibrary, default_filename
 
 
 def theme(key="lake"):
@@ -29,10 +28,17 @@ class ThemeLibraryTests(unittest.TestCase):
         self.file = directory / "export.JSON"
         self.profile = directory / "profile"
         self.directory = directory
-        self.saved = self.profile / "color-themes.json"
+        self.profile.mkdir()
+        self.saved = self.profile / "User Themes.json"
+        self.bundle = directory / "JAM Themes.json"
+        self.enterContext(patch("dashboard.theme_library.BUNDLED", self.bundle))
+        self.bundled = [
+            dict(theme("berry-light"), name="Strawberry", appearance="light", pairedThemeId="berry-dark"),
+            dict(theme("berry-dark"), name="Strawberry", pairedThemeId="berry-light"),
+        ]
+        self.bundle.write_text(json.dumps(collection(*self.bundled)))
         self.preference = self.profile / "appearance.dat"
         self.library = ThemeLibrary(self.profile)
-        self.bundled = json.loads(BUNDLED.read_bytes())["themes"]
 
     def export(self, item):
         self.file.write_text(json.dumps(item), encoding="utf-8-sig")
@@ -48,102 +54,175 @@ class ThemeLibraryTests(unittest.TestCase):
         self.assertNotIn("collectionVersion", root)
         return root
 
-    def test_bundled_defaults_and_manual_modes(self):
-        self.assertEqual(
-            hashlib.sha256(BUNDLED.read_bytes()).hexdigest(),
-            "df238752347d2ee49eba945cb3367971075f4983d7bc2478371c96f78cb1cc0f",
-        )
-        before = self.saved.read_bytes()
-        self.assertEqual(self.read_collection(self.saved)["themes"], self.bundled)
-        self.assertEqual(len(self.library.themes), 26)
+    def test_fresh_start_ignores_old_libraries_and_keeps_standard_modes(self):
+        before = self.bundle.read_bytes()
+        old = json.dumps(dict(collection(theme()), selected="dark")).encode()
+        files = [
+            self.profile / name for name in ("appearance.json", "color-themes.json", "settings.json")
+        ]
+        for path in files:
+            path.write_bytes(old)
+        self.library.reload()
         self.assertEqual(self.library.selected, "system")
+        self.assertEqual([t.id for t in self.library.themes], [t["id"] for t in self.bundled])
         for dark in (True, False):
-            cards = self.library.cards(dark, {})
-            self.assertEqual(len(cards), 13)
-            self.assertEqual([t.name for t in cards], sorted({t["name"] for t in self.bundled}))
-            for t in cards:
-                self.assertEqual(t.dark, dark)
-                other = self.library.partner(t)
-                self.assertEqual(other.name, t.name)
-                self.assertIs(self.library.partner(other), t)
+            (card,) = self.library.cards(dark, {})
+            self.assertEqual(card.dark, dark)
+            self.assertIs(self.library.partner(self.library.partner(card)), card)
+        self.assertEqual(self.library.import_file(self.bundle), (0, len(self.bundled)))
+        self.assertEqual(before, self.bundle.read_bytes())
+        self.bundle.unlink()
+        self.library.reload()
+        self.assertFalse(self.library.themes)
         for key in ("dark", "light", "system"):
             self.library.select(key)
             restored = ThemeLibrary(self.profile)
             self.assertEqual(restored.selected, key)
             self.assertIsNone(restored.current)
-            self.assertFalse(restored.warning)
-        self.assertEqual(before, self.saved.read_bytes())
+        self.assertFalse(self.saved.exists())
+        self.assertFalse(self.bundle.exists())
+        for path in files:
+            self.assertEqual(path.read_bytes(), old)
+
+    def test_edit_replace_restore_and_clear_independent_files(self):
+        original = [dict(theme(f"d{i}"), name=f"Default {i}") for i in range(10)]
+        jam = json.dumps(dict(collection(*original), note={"Source": "retained"})).encode()
+        self.bundle.write_bytes(jam)
+        self.library.reload()
+        self.assertEqual(
+            self.library.import_file(self.export(collection(*(theme(f"p{i}") for i in range(3))))), (3, 0)
+        )
+        self.library.select("theme:p2")
+        personal = self.saved.read_bytes()
+        self.assertEqual(self.bundle.read_bytes(), jam)
+        self.assertEqual(len(self.library.cards(True, {})), 13)
+        for key in ["d2", "d8"]:
+            self.library.remove(key)
+        reduced = self.read_collection(self.bundle)
+        self.assertEqual(reduced["note"], {"Source": "retained"})
+        self.assertEqual(len(reduced["themes"]), 8)
+        self.assertEqual(len(self.library.themes), 11)
+        self.assertEqual(self.saved.read_bytes(), personal)
+        new = [dict(theme(f"new{i}"), name=f"New {i}") for i in range(4)]
+        self.bundle.write_text(json.dumps(collection(*new)))
+        self.library.reload()
+        self.assertEqual(
+            [t.id for t in self.library.themes], ["new0", "new1", "new2", "new3", "p0", "p1", "p2"]
+        )
+        self.assertEqual(self.library.current.id, "p2")
+        self.bundle.write_bytes(jam)
+        self.library.reload()
+        self.assertEqual(len(self.library.themes), 13)
+        self.assertEqual(self.saved.read_bytes(), personal)
+        for t in self.library.themes:
+            self.library.remove(t.id)
+        self.assertEqual(self.read_collection(self.bundle)["themes"], [])
+        self.assertEqual(self.read_collection(self.saved)["themes"], [])
+        self.assertFalse(ThemeLibrary(self.profile).themes)
+        self.assertEqual(self.library.selected, "system")
+
+    def test_personal_survives_missing_invalid_empty_or_replaced_defaults(self):
+        self.library.import_file(self.export(theme("mine")))
+        self.library.select("theme:mine")
+        saved = self.saved.read_bytes()
+        self.bundle.unlink()
+        for data in (None, b"{", b'{"themes":[]}', json.dumps(collection(theme("new"))).encode()):
+            if data is not None:
+                self.bundle.write_bytes(data)
+            self.library.reload()
+            self.assertEqual(self.library.current.id, "mine")
+            self.assertEqual(ThemeLibrary(self.profile).current.id, "mine")
+            self.assertEqual(self.saved.read_bytes(), saved)
+            self.assertEqual(bool(self.library.warning), data == b"{")
+            self.library.import_file(self.export(theme("extra")))
+            self.library.remove("extra")
+            if data is None:
+                self.assertFalse(self.bundle.exists())
+            else:
+                self.assertEqual(self.bundle.read_bytes(), data)
+
+    def test_personal_override_same_name_and_stale_ownership(self):
+        original = self.bundle.read_bytes()
+        stale = ThemeLibrary(self.profile)
+        self.library.select("theme:berry-dark")
+        personal = dict(self.bundled[1], id="BERRY-DARK", description="Personal")
+        self.assertEqual(
+            self.library.import_file(
+                self.export(collection(personal, dict(theme("second"), name="Strawberry")))
+            ),
+            (2, 0),
+        )
+        self.assertEqual(self.library.current.description, "Personal")
+        self.assertEqual(len(self.library.cards(True, {})), 2)
+        self.assertEqual(ThemeLibrary(self.profile).current.id, "BERRY-DARK")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            stale.remove("berry-dark")
+        self.library.remove("berry-dark")
+        self.assertEqual(self.bundle.read_bytes(), original)
+        self.assertEqual(self.library.selected, "system")
+        self.assertEqual(self.library.themes[1].description, "")
+
+    def test_cross_source_exports_and_metadata(self):
+        self.bundle.write_text(
+            json.dumps({"themes": [self.bundled[0]], "fromJam": 1, "label": "default"})
+        )
+        self.saved.write_text(
+            json.dumps({"themes": [self.bundled[1]], "fromUser": 2, "label": "personal"})
+        )
+        self.library.reload()
+        light, dark = self.library.themes
+        self.assertIs(self.library.partner(dark), light)
+        for name, entries in (
+            ("single", [light]),
+            ("pair", [dark, light]),
+            ("whole", self.library.themes),
+        ):
+            target = self.directory / (name + ".json")
+            self.library.export_file(target, entries)
+            result = self.read_collection(target)
+            self.assertEqual(result["fromJam"], 1)
+            if name == "single":
+                self.assertNotIn("fromUser", result)
+                self.assertEqual(result["label"], "default")
+            else:
+                self.assertEqual(result["fromUser"], 2)
+                self.assertEqual(result["label"], "personal")
+                self.assertEqual([t["id"] for t in result["themes"]], [light.id, dark.id])
+        self.library.export_separate(self.directory, dark)
+        for mode, label in (("Light", "default"), ("Dark", "personal")):
+            result = self.read_collection(self.directory / f"Strawberry {mode}.json")
+            self.assertEqual(result["label"], label)
+            self.assertEqual(len(result["themes"]), 1)
+
+    def test_invalid_personal_file_does_not_disable_defaults(self):
+        self.saved.write_bytes(b"broken")
+        self.library.reload()
+        self.assertIn("User Themes.json", self.library.warning)
+        self.library.select("theme:berry-dark")
+        self.library.remove("berry-light")
+        self.assertEqual(self.library.current.id, "berry-dark")
         with self.assertRaises(ValueError):
-            self.library.select("missing")
+            self.library.import_file(self.export(theme()))
+        self.assertEqual(self.saved.read_bytes(), b"broken")
+        self.saved.write_text(json.dumps(collection(theme())))
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.library.remove("berry-dark")
 
-    def test_one_time_replacement_and_user_changes_on_second_launch(self):
-        for old_choice in ("lake", "dark", "light", self.bundled[0]["id"]):
-            with self.subTest(old_choice=old_choice):
-                folder = self.directory / old_choice
-                folder.mkdir()
-                legacy = folder / "appearance.json"
-                unrelated = folder / "settings.json"
-                unrelated.write_bytes(b'{"roots": []}')
-                original = json.dumps(
-                    dict(collection(theme(), theme(self.bundled[0]["id"])), selected=old_choice)
-                ).encode()
-                legacy.write_bytes(original)
-                library = ThemeLibrary(folder)
-                self.assertFalse(library.warning)
-                self.assertEqual(
-                    library.selected, old_choice if old_choice in ("dark", "light") else "system"
-                )
-                self.assertEqual(library.themes, self.library.themes)
-                self.assertEqual(
-                    self.read_collection(folder / "color-themes.json")["themes"], self.bundled
-                )
-                library.remove(self.bundled[0]["id"])
-                library.import_file(self.export(theme("custom")))
-                library.select("theme:custom")
-                restored = ThemeLibrary(folder)
-                self.assertEqual(restored.current.id, "custom")
-                self.assertEqual(restored.themes, library.themes)
-                self.assertIsNone(restored.partner(restored.themes[0]))
-                self.assertEqual(legacy.read_bytes(), original)
-                self.assertEqual(unrelated.read_bytes(), b'{"roots": []}')
-
-    def test_preexisting_unversioned_library_is_backed_up_before_replacement(self):
-        original = json.dumps(dict(collection(theme()), author="legacy")).encode()
-        self.saved.write_bytes(original)
-        library = ThemeLibrary(self.profile)
-        backup = self.saved.with_suffix(".pre-jam.json")
-        self.assertEqual(backup.read_bytes(), original)
-        self.assertEqual(library.themes, self.library.themes)
-        library.remove(library.themes[0].id)
-        self.assertEqual(len(ThemeLibrary(self.profile).themes), 25)
-        self.assertEqual(backup.read_bytes(), original)
-
-    def test_cleared_library_stays_empty_until_reimport(self):
-        for entry in self.library.themes:
-            self.library.remove(entry.id)
-        library = ThemeLibrary(self.profile)
-        self.assertFalse(library.warning)
-        self.assertEqual(library.themes, ())
-        self.assertEqual(library.import_file(BUNDLED), (26, 0))
-        self.assertEqual(library.import_file(BUNDLED), (0, 26))
-
-    def test_future_bundle_appends_only_new_ids(self):
-        first, second = self.library.themes[:2]
-        self.library.remove(first.id)
-        self.library.select("theme:" + second.id)
-        defaults = self.bundled + [theme("fresh")]
-        defaults[1]["name"] = "Replacement"
-        with patch("dashboard.theme_library.BUNDLED", self.export(collection(*defaults))):
-            for _ in range(2):
-                library = ThemeLibrary(self.profile)
-                self.assertFalse(library.warning)
-                self.assertEqual(library.current, second)
-                self.assertEqual(library.themes[0], second)
-                self.assertEqual(len(library.themes), 26)
-                self.assertEqual(library.themes[-1].id, "fresh")
+    def test_stale_writes_and_shared_installation(self):
+        other = ThemeLibrary(self.directory / "other")
+        self.library.remove("berry-light")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            other.remove("berry-dark")
+        stale = ThemeLibrary(self.profile)
+        self.library.import_file(self.export(theme()))
+        with self.assertRaisesRegex(ValueError, "changed"):
+            stale.import_file(self.export(theme("another")))
+        self.assertEqual(len(self.read_collection(self.saved)["themes"]), 1)
+        other.import_file(self.export(theme("other")))
+        self.assertEqual(ThemeLibrary(self.profile).themes[-1].id, "lake")
 
     def test_legacy_migration_metadata_and_round_trip(self):
-        root = json.loads(self.saved.read_bytes())
+        root = {"themes": []}
         root["author"] = {"note": "original", "Source": 7, "schemaVersion": 44}
         self.saved.write_text(json.dumps(root), encoding="utf-8")
         library = ThemeLibrary(self.profile)
@@ -249,7 +328,7 @@ class ThemeLibraryTests(unittest.TestCase):
             self.assertEqual(other.import_file(path), (1, 0))
         self.assertIs(other.partner(other.themes[-1]), other.themes[-2])
         self.assertEqual(other.import_file(joined), (0, 2))
-        self.assertEqual(other.import_file(whole), (0, 28))
+        self.assertEqual(other.import_file(whole), (0, len(self.library.themes)))
 
     def test_export_never_overwrites_or_uses_unsafe_names(self):
         first = self.library.themes[0]
@@ -258,8 +337,8 @@ class ThemeLibraryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exists"):
             self.library.export_separate(self.directory, first)
         self.assertFalse((self.directory / "Strawberry Light.json").exists())
-        for path in [existing, BUNDLED, self.saved]:
-            with self.assertRaisesRegex(ValueError, "exists"):
+        for path in [existing, self.bundle, self.saved]:
+            with self.assertRaises(ValueError):
                 self.library.export_file(path, [first])
         self.assertEqual(existing.read_bytes(), b"existing")
         for name in ["../out", "NUL", "AUX.txt", "con", "LPT1", "COM¹", "X" * 251]:
@@ -286,7 +365,7 @@ class ThemeLibraryTests(unittest.TestCase):
         self.assertIn(precise, self.saved.read_bytes())
 
     def test_invalid_files_rejected_without_partial_import(self):
-        original = self.saved.read_bytes()
+        original = self.bundle.read_bytes()
         for item in (
             {},
             [],
@@ -335,8 +414,9 @@ class ThemeLibraryTests(unittest.TestCase):
             self.file.write_bytes(bad)
             with self.assertRaises(ValueError):
                 self.library.import_file(self.file)
-        self.assertEqual(self.saved.read_bytes(), original)
-        self.assertEqual(len(self.library.themes), 26)
+        self.assertFalse(self.saved.exists())
+        self.assertEqual(self.bundle.read_bytes(), original)
+        self.assertEqual(len(self.library.themes), len(self.bundled))
 
     def test_file_size_and_count(self):
         for path in (self.file, self.file.with_suffix(".txt")):
@@ -348,7 +428,7 @@ class ThemeLibraryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "16 MiB"):
             self.library.import_file(self.file)
         self.library.import_file(self.export(collection(*(theme(str(i)) for i in range(257)))))
-        self.assertEqual(len(ThemeLibrary(self.profile).themes), 283)
+        self.assertEqual(len(ThemeLibrary(self.profile).themes), len(self.bundled) + 257)
 
     def test_external_changes_are_protected(self):
         stale = ThemeLibrary(self.profile)
@@ -358,8 +438,8 @@ class ThemeLibraryTests(unittest.TestCase):
         self.assertEqual(stale.selected, "system")
         self.assertEqual(ThemeLibrary(self.profile).selected, "dark")
         self.saved.write_text("{", encoding="utf-8")
-        with self.assertRaisesRegex(ValueError, "changed"):
-            self.library.select("light")
+        self.library.select("light")
+        self.assertEqual(self.library.selected, "light")
         broken = ThemeLibrary(self.profile)
         self.assertTrue(broken.warning)
         with self.assertRaises(ValueError):
@@ -377,8 +457,8 @@ class ThemeLibraryTests(unittest.TestCase):
     def test_read_only_files_protected(self):
         first = self.library.themes[0]
         self.library.select("theme:" + first.id)
-        original = self.saved.read_bytes()
-        for file in (self.saved, self.preference):
+        original = self.bundle.read_bytes()
+        for file in (self.bundle, self.preference):
             mode = file.stat().st_mode
             try:
                 file.chmod(0o444)
@@ -386,8 +466,41 @@ class ThemeLibraryTests(unittest.TestCase):
                     self.library.remove(first.id)
             finally:
                 file.chmod(mode)
-            self.assertEqual(self.saved.read_bytes(), original)
+            self.assertEqual(self.bundle.read_bytes(), original)
             self.assertIs(self.library.current, first)
+
+    def test_personal_read_only_and_first_failed_import(self):
+        source = self.export(theme())
+        with patch("dashboard.theme_library._create", side_effect=PermissionError):
+            with self.assertRaises(ValueError):
+                self.library.import_file(source)
+        self.assertFalse(self.saved.exists())
+        self.assertEqual(self.library.import_file(source), (1, 0))
+        before = self.saved.read_bytes()
+        mode = self.saved.stat().st_mode
+        try:
+            self.saved.chmod(0o444)
+            with self.assertRaisesRegex(ValueError, "read-only"):
+                self.library.remove("lake")
+            with self.assertRaisesRegex(ValueError, "read-only"):
+                self.library.import_file(self.export(theme("other")))
+            self.library.remove("berry-dark")
+            self.assertEqual(self.saved.read_bytes(), before)
+        finally:
+            self.saved.chmod(mode)
+
+    def test_simultaneous_writers_do_not_publish_partial_changes(self):
+        from dashboard.theme_library import _default_lock, _writer_lock
+
+        before = self.bundle.read_bytes()
+        with _default_lock(self.bundle):
+            with self.assertRaisesRegex(ValueError, "busy"):
+                self.library.remove("berry-light")
+        with _writer_lock(self.profile):
+            with self.assertRaises(ValueError):
+                self.library.import_file(self.export(theme()))
+        self.assertFalse(self.saved.exists())
+        self.assertEqual(self.bundle.read_bytes(), before)
 
     def test_failed_replace_leaves_old_state_and_no_temp_files(self):
         self.library.select("dark")
@@ -401,4 +514,4 @@ class ThemeLibraryTests(unittest.TestCase):
         self.assertEqual(self.library.selected, "dark")
         restored = ThemeLibrary(self.profile)
         self.assertEqual(restored.selected, "dark")
-        self.assertEqual(len(restored.themes), 26)
+        self.assertEqual(len(restored.themes), len(self.bundled))
