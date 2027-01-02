@@ -159,6 +159,38 @@ def detect_launchers(project: Path) -> tuple[Path, ...]:
     )
 
 
+def replacement(project: Path, saved: Path) -> Path | None:
+    """Suggest only an unambiguous match. Do not change the saved choice."""
+    if not saved.is_relative_to(project) or ".." in saved.parts or saved == project:
+        return None
+    try:
+        _check_path(saved)
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError):
+        return None
+    else:
+        return None
+    # Keep manual scripts and associated documents eligible under their original name.
+    builds = project / "dist" / _PLATFORM
+    folders = {project, project / "dist", builds, saved.parent}
+    for parent in {builds, saved.parent.parent}:
+        if parent.is_relative_to(project):
+            folders.update(_entries(parent, 64))
+    matches = set()
+    for folder in folders:
+        try:
+            matches.add(validate_launcher(project, folder / saved.name, manual=True))
+        except ValueError:
+            continue
+    if matches:
+        return next(iter(matches)) if len(matches) == 1 else None
+    if _WINDOWS and saved.suffix.lower() != ".exe":
+        return None
+    detected = detect_launchers(project)
+    return detected[0] if len(detected) == 1 else None
+
+
 def _child_environment() -> dict[str, str]:
     env = os.environ.copy()
     if getattr(sys, "frozen", False):

@@ -15,7 +15,9 @@ from .models import Project
 
 FILTERS = ("All projects", "Favorites", "Git changes", "Open tasks", "Runnable", "Folders")
 RELEASE_SORT = "Last GitHub release"
-SORTS = ("Last activity", "Name", "Most tasks", "Git changes")
+RECENT = "Recently Launched"
+DEFAULT_KEY = "Ctrl+Alt+J"
+SORTS = ("Last activity", "Name", "Most tasks", "Git changes", RECENT)
 
 
 def resource(name: str) -> Path:
@@ -95,6 +97,18 @@ class Preferences:
         self.release_dates = {}
         # Only an explicit JSON false opts out. Old or malformed preferences ask.
         self.ask_before_launch = data.get("ask_before_launch") is not False
+        launches = data.get("launched")
+        self.launched = {
+            Path(path): stamp
+            for path, stamp in (launches.items() if isinstance(launches, dict) else ())
+            if "\0" not in path
+            and Path(path).is_absolute()
+            and type(stamp) in (int, float)
+            and 0 < stamp < 253402300800
+        }
+        key = data.get("quick_key", DEFAULT_KEY)
+        self.quick_key = key if isinstance(key, str) else ""
+        self.tray_after = data.get("tray_after") is True
         self.sort = data.get("sort") if data.get("sort") in SORTS else SORTS[0]
 
     def save(self):
@@ -108,6 +122,9 @@ class Preferences:
             release_access=self.release_access,
             ask_before_launch=self.ask_before_launch,
             sort=self.sort,
+            launched={str(k): v for k, v in self.launched.items()},
+            quick_key=self.quick_key,
+            tray_after=self.tray_after,
         )
         self.file.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
@@ -172,6 +189,7 @@ def query(items, prefs: Preferences, text="", section=0, folder=None):
         rank = {
             "Last activity": -p.activity,
             "Name": 0,
+            RECENT: -prefs.launched.get(p.path, 0),
             "Most tasks": -len(p.details.issues),
             "Git changes": -(git.staged + git.modified + git.untracked + git.conflicts),
         }[prefs.sort]

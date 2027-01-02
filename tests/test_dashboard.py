@@ -7,7 +7,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QContextMenuEvent, QFont, QFontDatabase, QImage
@@ -22,7 +22,9 @@ from PySide6.QtWidgets import (
     QPushButton,
 )
 
-from dashboard.catalog import Preferences, date_label, defaults, query
+from dashboard.catalog import RECENT, Preferences, date_label, defaults, query
+from dashboard.launch import replacement
+from dashboard.launcher import key_parts
 from dashboard.models import Details, GitInfo, Issue, Project
 from dashboard.preview import POOL, load_image
 from dashboard.theme import Fade, contrast, theme
@@ -68,6 +70,9 @@ class CatalogTests(unittest.TestCase):
                 "release_access",
                 "sort",
                 "ask_before_launch",
+                "launched",
+                "quick_key",
+                "tray_after",
             },
         )
         self.file.write_bytes(b"invalid")
@@ -432,6 +437,140 @@ class DashboardTests(unittest.TestCase):
         self.assertIsInstance(menu, QMenu)
         self.assertEqual(menu.actions()[0].text(), "Edit path…")
         return menu
+
+    def test_recent_launches_use_successful_local_handoffs_only(self):
+        w = self.w
+        program = self.program("Studio")
+        w.prefs.selected[self.project] = program
+        w.prefs.ask_before_launch = False
+        item = self.tile().item
+        newer = Project(self.root / "Other", Details("Other", "", "", item.activity + 500), GitInfo())
+        w.records[newer.path] = newer
+        self.assertEqual(w.results()[0], newer)
+        with (
+            patch("dashboard.window.run_launcher", side_effect=OSError("failed")),
+            patch("dashboard.window.message"),
+        ):
+            w.launch(item)
+        self.assertFalse(w.prefs.launched)
+        with patch("dashboard.window.run_launcher"):
+            w.launch(item)
+        self.assertEqual(w.results()[0], newer)
+        w.sort.setCurrentText(RECENT)
+        w.prefs = Preferences(w.prefs.file)
+        self.assertEqual(w.prefs.sort, RECENT)
+        self.assertGreater(w.prefs.launched[self.project], 0)
+        for compact in (True, False):
+            w.switch(compact)
+            self.wait()
+            self.assertEqual(self.tile().item, item)
+            self.assertTrue(
+                any(x.toolTip().startswith("Last launch:") for x in self.tile().findChildren(QLabel))
+            )
+
+    def test_switch_rechecks_window_and_another_instance_is_explicit(self):
+        w = self.w
+        program = self.program("Studio")
+        w.prefs.selected[self.project] = program
+        w.prefs.ask_before_launch = False
+        desktop = Mock()
+        desktop.windows.return_value = {program: (10, 20)}
+        desktop.switch.return_value = True
+        w.launcher.desktop = desktop
+        w.launcher.update(desktop.windows.return_value)
+        control = self.tile().launch
+        self.assertEqual(control.text(), "Switch To")
+        with patch("dashboard.window.run_launcher") as run:
+            control.click()
+            desktop.switch.assert_called_once_with(program, (10, 20))
+            self.assertFalse(w.prefs.launched)
+            desktop.switch.return_value = False
+            with patch("dashboard.window.message") as error:
+                control.click()
+                error.assert_called_once()
+            run.assert_not_called()
+            w.launch_menu(self.tile().item, control.mapToGlobal(control.rect().center()))
+            menu = self.app.activePopupWidget()
+            action = next(a for a in menu.actions() if a.text() == "Launch another instance")
+            menu.close()
+            action.trigger()
+            run.assert_called_once_with(self.project, program, manual=True)
+            self.assertIn(self.project, w.prefs.launched)
+
+    def test_missing_manual_file_requires_selection_and_save(self):
+        w = self.w
+        saved = self.project / "v1" / "Start me.cmd"
+        rebuilt = self.project / "v2" / saved.name
+        rebuilt.parent.mkdir()
+        rebuilt.write_text("fixture")
+        w.prefs.selected[self.project] = saved
+        w.save()
+        choices = []
+
+        def choose():
+            dlg = self.app.activeModalWidget()
+            try:
+                next(b for b in dlg.findChildren(QPushButton) if b.text() == "Select suggestion").click()
+                choices.append(dlg.findChild(QPlainTextEdit).toPlainText())
+            finally:
+                dlg.done(int(len(choices) == 2))
+
+        with patch("dashboard.window.run_launcher") as run:
+            for expected in (saved, rebuilt):
+                QTimer.singleShot(30, choose)
+                w.launch(self.tile().item)
+                self.assertEqual(Preferences(w.prefs.file).selected[self.project], expected)
+            run.assert_not_called()
+        self.assertEqual(choices, [str(rebuilt)] * 2)
+        (self.project / saved.name).write_text("ambiguous")
+        self.assertIsNone(replacement(self.project, saved))
+        self.assertIsNone(replacement(self.project, self.root / saved.name))
+        self.assertIsNone(replacement(self.project, self.project / ".." / saved.name))
+
+    def test_quick_launch_keys_conflict_and_tray_fallback(self):
+        w = self.w
+        self.assertFalse(w.prefs.tray_after)
+        self.assertEqual(key_parts(w.prefs.quick_key), (74, True, True, False))
+        for key in ("A", "Ctrl+Q", "Ctrl+X, Ctrl+Z", "Shift+J"):
+            with self.assertRaises(ValueError):
+                key_parts(key)
+        launcher = w.launcher
+        desktop = Mock()
+        desktop.windows.return_value = {}
+        launcher.desktop = desktop
+        self.assertTrue(launcher.bind("Alt+Shift+Y"))
+        old = launcher.shortcut
+        desktop.Shortcut.side_effect = OSError()
+        self.assertFalse(launcher.bind("Ctrl+Alt+L"))
+        self.assertIs(launcher.shortcut, old)
+        old.close.assert_not_called()
+        self.assertTrue(launcher.bind(""))
+        old.close.assert_called_once()
+        w.prefs.tray_after = True
+        w.prefs.ask_before_launch = False
+        w.prefs.selected[self.project] = self.project / "main.py"
+        launcher.show()
+        with (
+            patch("dashboard.window.run_launcher") as run,
+            patch("dashboard.launcher.QSystemTrayIcon") as tray,
+        ):
+            tray.isSystemTrayAvailable.return_value = False
+            QTest.keyClicks(launcher.popup.search, "studio")
+            QTest.keyClick(launcher.popup.search, Qt.Key_Return)
+            run.assert_called_once()
+            self.assertTrue(w.isVisible())
+            self.assertFalse(launcher.popup.isVisible())
+            self.assertEqual(Preferences(w.prefs.file).quick_key, "")
+            self.assertTrue(Preferences(w.prefs.file).tray_after)
+            tray.isSystemTrayAvailable.return_value = True
+            launcher.after_launch()
+            self.assertTrue(w.isHidden())
+            launcher.restore()
+            self.assertTrue(w.isVisible())
+            launcher.after_launch()
+            tray.isSystemTrayAvailable.return_value = False
+            launcher.poll()
+            self.assertTrue(w.isVisible())
 
     def test_custom_file_browse_save_refresh_and_launch(self):
         w = self.w

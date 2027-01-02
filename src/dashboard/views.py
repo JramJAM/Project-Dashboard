@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .catalog import date_label
+from .catalog import RECENT, date_label
 from .models import Project
 from .preview import Gallery, Preview
 from .theme import box, button, label, paint_icon, theme
@@ -145,7 +145,7 @@ def launch_button(owner, item, layout, *, split=False):
         "primary" if target else "",
         15,
     )
-    launch.setAccessibleName(("Launch " if target else "Set up ") + item.details.name)
+    owner.launcher.describe(launch, item)
     layout.addWidget(launch)
     launch.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
 
@@ -217,11 +217,19 @@ class Tile(QFrame):
         by_release = owner.section == 0 and owner.prefs.release_sort
         if by_release:
             stamp = owner.release_label(item)
+        recent = owner.prefs.sort == RECENT and not by_release
+        if recent:
+            launched = owner.prefs.launched.get(item.path)
+            stamp = date_label(launched) if launched else "Never"
         date = Excerpt(stamp)
         if by_release:
             date.setMinimumWidth(date.fontMetrics().horizontalAdvance("0000-00-00") + 3)
         date.setObjectName("small")
         date.setToolTip(f"{stamp} · Last activity: {date_label(item.activity, True)}")
+        if recent:
+            date.setToolTip(
+                "Last launch: " + date_label(launched, True) if launched else "Never launched"
+            )
         folder = FolderPath(item.path)
         folder.setProperty("glyph", "folder")
         paint_icon(folder)

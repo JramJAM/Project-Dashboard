@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, QUrl, Signal
@@ -33,7 +34,8 @@ from . import APP_NAME
 from .catalog import FILTERS, RELEASE_SORT, SORTS, Preferences, query, resource
 from .discovery import _safe_root
 from .dock import ProjectDock
-from .launch import run_launcher, validate_launcher
+from .launch import replacement, run_launcher, validate_launcher
+from .launcher import Launcher
 from .license import LicenseTarget
 from .preview import load_image
 from .releases import Releases
@@ -169,6 +171,7 @@ class Dashboard(QMainWindow):
         self.watch.timeout.connect(self.theme_changed)
         if live_theme:
             self.watch.start()
+        self.launcher = Launcher(self)
         self.build()
         self.search.setFocus()
         self.corner = LicenseTarget(self)
@@ -467,6 +470,10 @@ class Dashboard(QMainWindow):
             menu.addAction("List", lambda: self.switch(True))
             menu.addAction(self.dock.toggle.text(), self.dock.toggle.click)
         else:
+            key = self.prefs.quick_key if self.launcher.shortcut else ""
+            menu.addAction("Quick Launch…" + ("\t" + key if key else ""), self.launcher.show)
+            menu.addAction("Launcher settings…", self.launcher.settings)
+            menu.addSeparator()
             menu.addAction("Color themes…", self.show_themes)
             menu.addAction("GitHub release access…", self.release_options)
             menu.addAction("Scan notes", self.notes).setEnabled(bool(self.warnings))
@@ -482,7 +489,8 @@ class Dashboard(QMainWindow):
             "Remove from favorites" if starred else "Add to favorites",
             lambda: self.favorite(item.path, not starred),
         )
-        menu.addAction("Launch" if self.prefs.target(item) else "Set up", lambda: self.launch(item))
+        menu.addAction(self.launcher.action(item), lambda: self.launch(item))
+        self.instance_option(menu, item)
         menu.addAction("Edit path…", lambda: self.configure(item))
         if not self.prefs.ask_before_launch:
             menu.addAction("Ask before launching", self.restore_confirmation)
@@ -722,6 +730,9 @@ class Dashboard(QMainWindow):
             self.again = False
             self.refresh()
             return
+        self.launcher.poll()
+        if self.launcher.popup and self.launcher.popup.isVisible():
+            self.launcher.popup.fill(preserve=True)
         self.reload.setEnabled(True)
         self.status.setText(
             f"{len(self.records)} local project" + ("" if len(self.records) == 1 else "s")
@@ -781,6 +792,8 @@ class Dashboard(QMainWindow):
             text = f"Scan complete    ·    {len(self.records)} local projects"
             if by_release:
                 text += "    ·    GitHub publication date    " + self.releases.note
+            if self.launcher.error and not self.launcher.shortcut:
+                text += "    ·    " + self.launcher.error
             self.status.setText(text)
         matches = self.results()
         self.folder_button.setText("Folder filter" if self.folder else "All folders")
@@ -946,11 +959,16 @@ class Dashboard(QMainWindow):
         menu.setAccessibleName("Launch options")
         edit = menu.addAction("Edit path…")
         edit.triggered.connect(lambda: self.configure(item))
+        self.instance_option(menu, item)
         if not self.prefs.ask_before_launch:
             restore = menu.addAction("Ask before launching")
             restore.triggered.connect(self.restore_confirmation)
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(position)
+
+    def instance_option(self, menu, item):
+        if self.prefs.target(item) in self.launcher.running:
+            menu.addAction("Launch another instance", lambda: self.launch(item, another=True))
 
     def restore_confirmation(self):
         self.prefs.ask_before_launch = True
@@ -974,6 +992,21 @@ class Dashboard(QMainWindow):
         items.addItem("Automatic detection", None)
         choices = list(item.launchers)
         target = self.prefs.selected.get(item.path)
+        suggestion = replacement(item.path, target) if target else None
+        if suggestion:
+            if suggestion not in choices:
+                choices.append(suggestion)
+            layout.addWidget(
+                label(f"Saved file missing. Suggested replacement:\n{suggestion}", "muted", True)
+            )
+            layout.addWidget(
+                button(
+                    "Select suggestion",
+                    "",
+                    lambda: items.setCurrentIndex(choices.index(suggestion) + 1),
+                    "Review the new path, then Save to use it",
+                )
+            )
         if target and target not in choices:
             choices.append(target)
         for choice in choices:
@@ -1036,14 +1069,31 @@ class Dashboard(QMainWindow):
             if self.detail:
                 self.show_project(item.path)
 
-    def launch(self, item):
+    def launch(self, item, *, another=False):
         target = self.prefs.target(item)
         if not target:
             self.configure(item)
             return
         try:
             manual = self.prefs.selected.get(item.path) == target
-            program = validate_launcher(item.path, target, manual=manual)
+            try:
+                program = validate_launcher(item.path, target, manual=manual)
+            except ValueError as ex:
+                if manual and isinstance(ex.__cause__, FileNotFoundError):
+                    self.configure(item)
+                    return
+                raise
+            if not another:
+                switched = self.launcher.switch(program)
+                if switched is not None:
+                    if not switched:
+                        self.launcher.poll()
+                        message(
+                            self,
+                            "Cannot switch windows",
+                            "The window closed or the desktop refused activation. Check the app or use Launch another instance.",
+                        )
+                    return
             if self.prefs.ask_before_launch:
                 dlg, launch = launch_prompt(self, program)
                 dlg.exec()
@@ -1056,6 +1106,10 @@ class Dashboard(QMainWindow):
                     self.prefs.ask_before_launch = False
                     self.save()
             run_launcher(item.path, program, manual=manual)
+            self.prefs.launched[item.path] = time.time()
+            self.save()
+            self.render()
+            self.launcher.after_launch()
         except (ValueError, OSError) as ex:
             message(self, "Launch failed", str(ex) + "\n\nCheck Launch settings in the project details.")
 
@@ -1070,6 +1124,7 @@ class Dashboard(QMainWindow):
             self.setEnabled(False)
             event.ignore()
         else:
+            self.launcher.shutdown()
             event.accept()
 
 

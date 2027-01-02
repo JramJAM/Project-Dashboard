@@ -74,6 +74,7 @@ def copy_licenses(destination: Path) -> None:
             "libxcb-image0",
             "libxcb-keysyms1",
             "libxcb-render-util0",
+            "libxcb-res0",
             "libxcb-shape0",
             "libxcb-util1",
             "libxcb-xkb1",
@@ -137,6 +138,8 @@ def add_resources(app: Path) -> None:
         ROOT / "THIRD-PARTY-NOTICES.txt",
         *screenshots,
     ]:
+        if source == ROOT / "assets/JAM Themes.json" and not source.exists():
+            continue
         target = app / source.relative_to(ROOT)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
