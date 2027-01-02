@@ -31,16 +31,19 @@ from PySide6.QtWidgets import (
 )
 
 from . import APP_NAME
-from .catalog import FILTERS, SORTS, Preferences, query, resource
+from .catalog import FILTERS, RELEASE_SORT, SORTS, Preferences, query, resource
 from .discovery import _safe_root
+from .dock import ProjectDock
 from .launch import run_launcher, validate_launcher
 from .license import LicenseTarget
 from .preview import load_image
+from .releases import Releases
 from .scan import Scan
+from .sections import SectionView
 from .theme import box, button, icon, label, paint_icon, system_colors, theme
 from .theme_library import ThemeLibrary
 from .theme_picker import ThemePicker, tooltip
-from .views import Detail, Tile, divider
+from .views import Detail, Tile, launch_button
 
 
 def message(owner, title, text):
@@ -148,6 +151,9 @@ class Dashboard(QMainWindow):
         self.forced = None if live_theme else getattr(theme, "forced", None)
         theme.apply(self.forced, self.library)
         self.records = {}
+        self.selected = None
+        self.section_list = False
+        self.releases = Releases(self)
         self.worker = self.detail = self.folder = None
         self.section = 0
         self.page = 0
@@ -184,6 +190,21 @@ class Dashboard(QMainWindow):
             self.apply_appearance()
 
     def eventFilter(self, watched, event):
+        if (
+            watched is getattr(self, "search", None)
+            and event.type() == QEvent.Type.KeyPress
+            and event.key() == Qt.Key_Down
+            and not self.detail
+        ):
+            if self.debounce.isActive():
+                self.render()
+            if self.section_view:
+                self.section_view.setFocus()
+                return True
+            if tile := self.tiles.get(self.selected):
+                tile.setFocus()
+                self.scroller.ensureWidgetVisible(tile)
+                return True
         if watched is self.mode_button:
             if (
                 event.type() == QEvent.Type.MouseButtonPress
@@ -269,6 +290,8 @@ class Dashboard(QMainWindow):
                     self.detail.show_image(index)
             (self.detail or self.scroller).verticalScrollBar().setValue(pos)
             self.corner.raise_()
+        if self.section_view:
+            self.render()
         self.sync_appearance()
         self.appearance_changed.emit()
 
@@ -279,7 +302,7 @@ class Dashboard(QMainWindow):
         bar = QFrame(objectName="bar")
         header = self.header = QGridLayout(bar)
         header.setSpacing(10)
-        header.setContentsMargins(21, 13, 21, 13)
+        header.setContentsMargins(10, 6, 10, 6)
         pair = box(gap=3)
         self.mode_button = button("", "moon", self.toggle_mode, role="appearance", size=20)
         self.mode_button.installEventFilter(self)
@@ -291,8 +314,20 @@ class Dashboard(QMainWindow):
             b.setFixedSize(round(35 * theme.scale), round(35 * theme.scale))
             b.setIconSize(QSize(20, 20) * theme.scale)
             pair.addWidget(b)
-        header.addLayout(pair, 0, 0)
+        header.addLayout(pair, 0, 3)
+        self.menus = QWidget()
+        menu_row = box(self.menus, gap=1)
+        for name in ("File", "Project", "View", "Tools"):
+            control = button(name, "", None, role="flat")
+            control.clicked.connect(lambda _, title=name, b=control: self.commands(title, b))
+            menu_row.addWidget(control)
+        header.addWidget(self.menus, 0, 0)
         header.setColumnStretch(1, 1)
+        self.context = QWidget()
+        self.quick = box(self.context, gap=4)
+        header.addWidget(self.context, 0, 2)
+        self.section_view = None
+        self.tiles = {}
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search projects, branches, tasks…    Ctrl+K")
         self.search.setAccessibleName("Search projects")
@@ -304,12 +339,14 @@ class Dashboard(QMainWindow):
         self.search.setMinimumWidth(140)
         self.search.textChanged.connect(self.search_changed)
         self.search.returnPressed.connect(self.first_result)
-        self.reload = button("Refresh", "refresh", self.refresh, "Scan again (F5)")
+        self.search.installEventFilter(self)
+        self.reload = button("F5", "refresh", self.refresh, "Scan again (F5)")
         self.search_group = QWidget()
         tools = box(self.search_group, gap=10)
-        tools.addStretch(1)
         tools.addWidget(self.search, 3)
+        self.reload.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         tools.addWidget(self.reload)
+        tools.addStretch(1)
         self.header_wrapped = None
         self.arrange_header()
         self.sync_appearance()
@@ -317,42 +354,17 @@ class Dashboard(QMainWindow):
         body = box()
         layout.addLayout(body, 1)
         self.sidebar = QFrame(objectName="side")
-        self.sidebar.setFixedWidth(round(206 * theme.scale))
-        sidebar = box(self.sidebar, True, 13, 6)
-        sidebar.addSpacing(12)
-        self.caption(sidebar, "LIBRARY")
-        self.tabs, self.totals = [], []
-        for i, key in enumerate(("all", "star", "git", "tasks", "play")):
-            b = button(" " + FILTERS[i], key, lambda _, n=i: self.select(n), role="nav")
+        self.sidebar.setFixedWidth(round(54 * theme.scale))
+        sidebar = box(self.sidebar, True, 5, 6)
+        self.tabs = []
+        for i, key in enumerate(("all", "star", "git", "tasks", "play", "folder")):
+            b = button("", key, lambda _, n=i: self.select(n), FILTERS[i], "nav", 20)
+            b.setFixedWidth(round(42 * theme.scale))
             b.setCheckable(True)
-            holder = box(b)
-            holder.setContentsMargins(0, 0, 11, 0)
-            holder.addStretch()
-            badge = label("", "small")
-            badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-            holder.addWidget(badge)
-            self.totals.append(badge)
             self.tabs.append(b)
             sidebar.addWidget(b)
-        sidebar.addSpacing(14)
-        sidebar.addWidget(divider())
-        sidebar.addSpacing(14)
-        self.caption(sidebar, "FOLDERS")
-        self.root_area = QScrollArea()
-        self.root_area.setWidgetResizable(True)
-        self.root_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.root_area.setStyleSheet(
-            "QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }"
-        )
-        sidebar.addWidget(self.root_area, 1)
-        self.root_buttons()
-        sidebar.addWidget(
-            button(" Manage folders", "settings", self.folders, "Manage folders (Ctrl+O)", "nav")
-        )
-        sidebar.addWidget(divider())
-        self.status = label("", "small", True)
-        self.status.setContentsMargins(10, 7, 4, 5)
-        sidebar.addWidget(self.status)
+        sidebar.addStretch()
+        sidebar.addWidget(button("", "settings", self.folders, "Manage folders (Ctrl+O)", "flat"))
         body.addWidget(self.sidebar)
         self.stack = QStackedWidget()
         body.addWidget(self.stack, 1)
@@ -360,7 +372,7 @@ class Dashboard(QMainWindow):
         self.stack.addWidget(home)
         page = box(home, True, gap=2)
         top = self.project_header = box(gap=8)
-        top.setContentsMargins(22, 20, 22, 16)
+        top.setContentsMargins(16, 5, 16, 5)
         caption = box(gap=8)
         self.title = label("", "title")
         self.title.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
@@ -372,8 +384,11 @@ class Dashboard(QMainWindow):
         controls = self.view_controls = box(gap=8)
         controls.addStretch()
         top.addLayout(controls)
+        self.folder_button = button("All folders", "folder", self.folder_menu, "Filter by folder", "flat")
+        controls.addWidget(self.folder_button)
         self.sort = QComboBox()
         self.sort.setAccessibleName("Sort projects by")
+        self.sort.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.sort.addItems(SORTS)
         self.sort.setCurrentText(self.prefs.sort)
         self.sort.currentTextChanged.connect(self.sort_changed)
@@ -384,6 +399,8 @@ class Dashboard(QMainWindow):
             b.setCheckable(True)
             self.views.append(b)
             controls.addWidget(b)
+        self.special = button("Tasks", "list", self.toggle_special, "Switch section layout")
+        controls.addWidget(self.special)
         page.addLayout(top)
         self.alert = button("Scan notes", "", self.notes)
         self.alert.hide()
@@ -395,49 +412,190 @@ class Dashboard(QMainWindow):
         self.container = QWidget(objectName="base")
         self.scroller.setWidget(self.container)
         self.grid = QGridLayout(self.container)
-        self.grid.setSpacing(16)
-        self.grid.setContentsMargins(22, 2, 22, 22)
+        self.grid.setSpacing(12)
+        self.grid.setContentsMargins(14, 10, 14, 10)
         self.grid.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.pager = box(gap=10)
         page.addLayout(self.pager)
 
-    def caption(self, layout, text):
-        heading = label(text, "caps")
-        heading.setContentsMargins(11, 0, 0, 7)
-        layout.addWidget(heading)
+        self.page_layout = page
+        self.dock = ProjectDock(self)
+        page.addWidget(self.dock)
+        self.status = label("", "small")
+        self.status.setContentsMargins(16, 6, 12, 7)
+        self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        footer = box(gap=10)
+        footer.addWidget(self.status, 1)
+        self.hints = label("↑ ↓   Move       Enter   Details       Shift+F10   Options    ", "small")
+        footer.addWidget(self.hints)
+        layout.addLayout(footer)
+        self.specialized = self.section >= 1
 
-    def root_buttons(self):
-        content = QWidget()
-        layout = box(content, True, gap=4)
-        self.roots = {}
-        for root in self.prefs.roots:
-            b = button(
-                " " + (root.name or str(root)).replace("&", "&&"),
+    def popup(self, control):
+        menu = QMenu(self)
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.origin = control.mapToGlobal(control.rect().bottomLeft())
+        return menu
+
+    def folder_menu(self):
+        menu = self.popup(self.folder_button)
+        for root in [None, *self.prefs.roots]:
+            action = menu.addAction(str(root).replace("&", "&&") if root else "All folders")
+            action.setCheckable(True)
+            action.setChecked(root == self.folder)
+            action.triggered.connect(lambda _, path=root: self.select(self.section, path))
+        menu.addSeparator()
+        menu.addAction("Manage folders…", self.folders)
+        menu.popup(menu.origin)
+
+    def commands(self, name, control):
+        menu = self.popup(control)
+        if name == "File":
+            menu.addAction("Manage folders…", self.folders)
+            menu.addAction("Refresh", self.refresh)
+            menu.addAction("Quit", self.close)
+        elif name == "Project":
+            if item := self.current_project():
+                self.project_menu(item, menu.origin)
+                menu.deleteLater()
+                return
+            menu.addAction("No project selected").setEnabled(False)
+        elif name == "View":
+            for index, title in enumerate(FILTERS):
+                menu.addAction(title).triggered.connect(lambda _, i=index: self.select(i))
+            menu.addSeparator()
+            menu.addAction("Grid", lambda: self.switch(False))
+            menu.addAction("List", lambda: self.switch(True))
+            menu.addAction(self.dock.toggle.text(), self.dock.toggle.click)
+        else:
+            menu.addAction("Color themes…", self.show_themes)
+            menu.addAction("GitHub release access…", self.release_options)
+            menu.addAction("Scan notes", self.notes).setEnabled(bool(self.warnings))
+        menu.popup(menu.origin)
+
+    def project_menu(self, item, position):
+        menu = QMenu(self)
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.addAction("Project details", lambda: self.show_project(item.path))
+        menu.addAction("Open folder", lambda: self.open_folder(item))
+        starred = item.path in self.prefs.stars
+        menu.addAction(
+            "Remove from favorites" if starred else "Add to favorites",
+            lambda: self.favorite(item.path, not starred),
+        )
+        menu.addAction("Launch" if self.prefs.target(item) else "Set up", lambda: self.launch(item))
+        menu.addAction("Edit path…", lambda: self.configure(item))
+        if not self.prefs.ask_before_launch:
+            menu.addAction("Ask before launching", self.restore_confirmation)
+        menu.popup(position)
+
+    def current_project(self):
+        return self.detail.item if self.detail else self.records.get(self.selected)
+
+    def select_project(self, path):
+        old = self.tiles.get(self.selected)
+        self.selected = path
+        if old:
+            old.set_selected(False)
+        if path in self.tiles:
+            self.tiles[path].set_selected(True)
+        self.dock.update_project(self.records.get(path))
+        self.dock.arrange()
+        if self.section_view:
+            self.section_view.select_path(path)
+        self.sync_project()
+
+    def sync_project(self):
+        clear(self.quick)
+        if item := self.current_project():
+            name = button(
+                item.details.name.replace("&", "&&"),
                 "folder",
-                lambda _, path=root: self.select(0, path),
-                role="nav",
+                lambda: self.open_folder(item),
+                "Open project folder",
+                "flat",
             )
-            b.setCheckable(True)
-            b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-            b.setText(
-                " "
-                + b.fontMetrics()
-                .elidedText(
-                    root.name or str(root), Qt.TextElideMode.ElideMiddle, self.sidebar.width() - 86
-                )
+            name.setMaximumWidth(round(178 * theme.scale))
+            name.setText(
+                name.fontMetrics()
+                .elidedText(item.details.name, Qt.ElideRight, round(120 * theme.scale))
                 .replace("&", "&&")
             )
-            self.roots[root] = b
-            layout.addWidget(b)
-        layout.addStretch()
-        self.root_area.setWidget(content)
+            self.quick.addWidget(name)
+            if item.git.branch:
+                branch = button(
+                    item.git.branch.replace("&", "&&"),
+                    "git",
+                    lambda: self.show_project(item.path),
+                    "Show project details",
+                    "flat",
+                )
+                branch.setText(
+                    branch.fontMetrics()
+                    .elidedText(item.git.branch, Qt.ElideRight, round(86 * theme.scale))
+                    .replace("&", "&&")
+                )
+                self.quick.addWidget(branch)
+            launch_button(self, item, self.quick, split=True)
+
+    def release_label(self, item):
+        return self.releases.label(item)
+
+    def release_options(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("GitHub release access")
+        body = box(dialog, True, 18, 12)
+        body.addWidget(label("Last GitHub release", "heading"))
+        body.addWidget(
+            label(
+                "While this sort is active, send GitHub origin owner and repository names "
+                "(including private names) to api.github.com for release dates. Published prereleases count. "
+                "Dates are cached in memory for 30 minutes. No project files are uploaded.",
+                "muted",
+                True,
+            )
+        )
+        choice = QComboBox()
+        choice.setAccessibleName("GitHub access")
+        choice.addItems(["Off — stay offline", "Public releases only", "Use existing GitHub sign-in"])
+        modes = ["", "public", "signed"]
+        choice.setCurrentIndex(modes.index(self.prefs.release_access or "public"))
+        body.addWidget(choice)
+        body.addWidget(
+            label(
+                "Signed access uses GH_TOKEN, GITHUB_TOKEN or the installed GitHub CLI. "
+                "Dashboard never saves the token.",
+                "muted",
+                True,
+            )
+        )
+        row = box(gap=8)
+        row.addStretch()
+        row.addWidget(button("Cancel", "", dialog.reject))
+        row.addWidget(button("Apply", "", dialog.accept, role="primary"))
+        body.addLayout(row)
+        dialog.resize(470, 300)
+        accepted = dialog.exec()
+        access = modes[choice.currentIndex()]
+        dialog.deleteLater()
+        if accepted:
+            self.releases.cancel()
+            self.releases.expires.clear()
+            self.releases.retry = 0
+            self.releases.note = ""
+            self.prefs.release_dates.clear()
+            self.prefs.release_access = access
+            if not access:
+                self.prefs.release_sort = False
+            self.save()
+            self.render()
+        return accepted and bool(access)
 
     def folders(self):
         dialog = Folders(self)
         if dialog.exec() and self.prefs.roots != dialog.roots:
             self.prefs.roots = dialog.roots
             self.save()
-            self.root_buttons()
             self.records.clear()
             self.select(0)
             self.refresh()
@@ -476,20 +634,43 @@ class Dashboard(QMainWindow):
             self.select(0)
 
     def sort_changed(self, sort):
-        self.prefs.sort = sort
+        if sort == RELEASE_SORT:
+            if not self.prefs.release_access and not self.release_options():
+                self.render()
+                return
+            self.prefs.release_sort = True
+        else:
+            if self.section == 0:
+                self.prefs.release_sort = False
+            self.prefs.sort = sort
         self.save()
         self.page_to(0)
 
+    def toggle_special(self):
+        menu = self.popup(self.special)
+        menu.addAction("Grid", lambda: self.switch(False))
+        menu.addAction("List", lambda: self.switch(True))
+        menu.addAction("Section view", lambda: self.select(self.section, self.folder))
+        menu.popup(menu.origin)
+
     def select(self, section, folder=None):
         self.section, self.folder = section, folder
+        self.specialized = section >= 1
         self.search.clear()
         self.back()
         self.page_to(0)
 
     def switch(self, compact):
-        self.prefs.list_view = compact
-        self.save()
-        self.page_to(0)
+        self.back()
+        self.specialized = False
+        if self.section:
+            self.section_list = compact
+        else:
+            self.prefs.list_view = compact
+            self.save()
+        self.render()
+        if tile := self.tiles.get(self.selected):
+            self.scroller.ensureWidgetVisible(tile)
 
     def favorite(self, path, checked):
         (self.prefs.stars.add if checked else self.prefs.stars.discard)(path)
@@ -564,13 +745,15 @@ class Dashboard(QMainWindow):
             self.debounce.start()
 
     def arrange_header(self):
-        wrapped = self.width() < round(710 * theme.scale)
+        wrapped = self.width() < round(810 * theme.scale)
+        self.context.setVisible(self.width() >= round(1130 * theme.scale))
         if wrapped == self.header_wrapped:
             return
         self.header_wrapped = wrapped
-        row = int(wrapped)
-        self.header.addWidget(self.search_group, row, 0 if wrapped else 1, 1, 2 if wrapped else 1)
-        self.search_group.layout().setStretch(0, 0 if wrapped else 1)
+        self.header.addWidget(
+            self.search_group, int(wrapped), 0 if wrapped else 1, 1, 4 if wrapped else 1
+        )
+        self.search_group.layout().setStretch(2, 0 if wrapped else 1)
         self.search.setMaximumWidth(16777215 if wrapped else round(390 * theme.scale))
 
     def page_to(self, number):
@@ -582,8 +765,40 @@ class Dashboard(QMainWindow):
     def render(self):
         self.debounce.stop()
         pos = self.scroller.verticalScrollBar().value()
+        by_release = self.section == 0 and self.prefs.release_sort
+        self.hints.setVisible(self.width() > 1000 * theme.scale and not by_release)
+        self.sort.blockSignals(True)
+        if self.section == 0 and self.sort.count() == len(SORTS):
+            self.sort.addItem(RELEASE_SORT)
+        elif self.section and self.sort.count() > len(SORTS):
+            self.sort.removeItem(len(SORTS))
+        self.sort.setCurrentText(RELEASE_SORT if by_release else self.prefs.sort)
+        self.sort.blockSignals(False)
+        if not by_release:
+            self.releases.cancel()
+        if not self.worker:
+            if by_release:
+                self.releases.refresh()
+            text = f"Scan complete    ·    {len(self.records)} local projects"
+            if by_release:
+                text += "    ·    GitHub publication date    " + self.releases.note
+            self.status.setText(text)
         matches = self.results()
+        self.folder_button.setText("Folder filter" if self.folder else "All folders")
+        self.folder_button.setToolTip(tooltip(str(self.folder) if self.folder else "Filter by folder"))
+        self.special.setVisible(self.section >= 1)
+        if self.section >= 1:
+            self.special.setText(["Previews", "Status", "Tasks", "Builds", "Tree"][self.section - 1])
+            self.special.setCheckable(True)
+            self.special.setChecked(self.specialized)
+            paint_icon(self.special)
+        for b in self.views:
+            b.setVisible(not self.specialized)
         self.total.setText(str(len(matches)))
+        if self.section == 3 and matches:
+            self.total.setText(
+                f"{sum(len(item.details.issues) for item in matches)} tasks in {len(matches)} projects"
+            )
         self.title.ensurePolished()
         self.total.ensurePolished()
         title = (self.folder.name or str(self.folder)) if self.folder else FILTERS[self.section]
@@ -601,26 +816,48 @@ class Dashboard(QMainWindow):
         )
         self.alert.setVisible(bool(self.warnings))
         for i, b in enumerate(self.tabs):
-            b.setChecked(i == self.section and self.folder is None)
+            b.setChecked(i == self.section)
             paint_icon(b)
-            self.totals[i].setText(str(sum(self.prefs.flags(item)[i] for item in self.records.values())))
-        for root, b in self.roots.items():
-            b.setChecked(self.folder == root)
-            paint_icon(b)
+            count = sum(self.prefs.flags(item)[i] for item in self.records.values())
+            b.setToolTip(f"{FILTERS[i]} ({count})")
         width = self.width() - self.sidebar.width() - 40
-        allow_list = width >= (625 * theme.scale)
-        compact = self.prefs.list_view and allow_list
+        allow_list = width >= (900 * theme.scale)
+        compact = (
+            (self.section_list if self.section else self.prefs.list_view)
+            and allow_list
+            and not self.specialized
+        )
+        previews = self.section == 1 and self.specialized and self.width() >= 920 * theme.scale
         for i, b in enumerate(self.views):
             b.setEnabled(i == 0 or allow_list)
             b.setChecked(i == int(compact))
             paint_icon(b)
+        if self.section_view:
+            self.page_layout.removeWidget(self.section_view)
+            self.section_view.hide()
+            self.section_view.deleteLater()
+            self.section_view = None
+        tree = self.specialized and self.section >= 2
+        self.scroller.setVisible(not (tree and bool(matches)))
+        self.tiles.clear()
         clear(self.grid)
         clear(self.pager)
         for i in range(self.columns):
             self.grid.setColumnStretch(i, 0)
-        self.columns = 1 if compact else max(1, min(6, int(width / (330 * theme.scale))))
+        self.grid.setVerticalSpacing(2 if compact else 12)
+        self.columns = 1 if compact or previews else max(1, min(6, int(width / (301 * theme.scale))))
         for i in range(self.columns):
             self.grid.setColumnStretch(i, 1)
+        size = 36
+        self.page = min(max(0, (len(matches) - 1) // size), self.page)
+        visible = matches if tree else matches[self.page * size : (self.page + 1) * size]
+        if not any(item.path == self.selected for item in visible):
+            self.selected = visible[0].path if visible else None
+        self.select_project(self.selected)
+        if tree and matches:
+            self.section_view = SectionView(self, self.section, matches)
+            self.page_layout.insertWidget(self.page_layout.indexOf(self.scroller), self.section_view, 1)
+            return
         if not matches:
             empty = QWidget()
             detail = box(empty, True, 32, 12)
@@ -657,10 +894,10 @@ class Dashboard(QMainWindow):
                 )
             self.grid.addWidget(empty, 0, 0, 1, self.columns)
             return
-        size = 36
-        self.page = min((len(matches) - 1) // size, self.page)
-        for i, item in enumerate(matches[self.page * size : (self.page + 1) * size]):
-            self.grid.addWidget(Tile(self, item, compact), i // self.columns, i % self.columns)
+        for i, item in enumerate(visible):
+            tile = Tile(self, item, compact)
+            self.tiles[item.path] = tile
+            self.grid.addWidget(tile, i // self.columns, i % self.columns)
         if len(matches) > size:
             self.pager.addStretch()
             for offset, name, key in ((-1, "Previous", "prev"), (1, "Next", "next")):
@@ -686,6 +923,7 @@ class Dashboard(QMainWindow):
         self.detail = Detail(self, self.records[path])
         self.stack.addWidget(self.detail)
         self.stack.setCurrentWidget(self.detail)
+        self.sync_project()
 
     def back(self):
         if self.detail:
@@ -693,6 +931,7 @@ class Dashboard(QMainWindow):
             self.detail.deleteLater()
             self.detail = None
             self.stack.setCurrentIndex(0)
+            self.sync_project()
             self.scroller.verticalScrollBar().setValue(self.location)
 
     def open_folder(self, item):
@@ -821,6 +1060,7 @@ class Dashboard(QMainWindow):
             message(self, "Launch failed", str(ex) + "\n\nCheck Launch settings in the project details.")
 
     def closeEvent(self, event):
+        self.releases.cancel()
         if self.worker:
             self.closing = True
             self.worker.stop.set()

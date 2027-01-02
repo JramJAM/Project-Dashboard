@@ -39,6 +39,7 @@ class GitInfo:
     summary: str = ""
     committed: float = 0
     note: str = ""
+    github: str = ""
 
 
 @dataclass(frozen=True)

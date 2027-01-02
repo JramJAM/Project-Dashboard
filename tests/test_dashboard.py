@@ -58,11 +58,33 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(vars(p), vars(saved))
         self.assertEqual(
             set(json.loads(self.file.read_text())),
-            {"roots", "favorites", "launchers", "list", "sort", "ask_before_launch"},
+            {
+                "roots",
+                "favorites",
+                "launchers",
+                "workstation_grid",
+                "collapsed",
+                "release_sort",
+                "release_access",
+                "sort",
+                "ask_before_launch",
+            },
         )
         self.file.write_bytes(b"invalid")
         with patch("dashboard.catalog.defaults", return_value=[]):
             self.assertTrue(Preferences(self.file).warning)
+
+    def test_upgrade_starts_with_grid_then_remembers_list(self):
+        self.file.write_text(
+            json.dumps({"roots": [str(self.root)], "list": True, "ask_before_launch": False})
+        )
+        prefs = Preferences(self.file)
+        self.assertFalse(prefs.list_view)
+        self.assertEqual(prefs.roots, [self.root])
+        self.assertFalse(prefs.ask_before_launch)
+        prefs.list_view = True
+        prefs.save()
+        self.assertTrue(Preferences(self.file).list_view)
 
     def test_filters_and_sort(self):
         a = Project(
@@ -213,6 +235,92 @@ class DashboardTests(unittest.TestCase):
         self.wait()
         self.assertEqual(len(w.records), 1)
         self.assertTrue(w.reload.isEnabled())
+
+    def test_panel_selection_collapse_and_sections(self):
+        from dataclasses import replace
+
+        w = self.w
+        first = w.records[self.project]
+        other = replace(
+            first,
+            path=self.root / "Second",
+            details=replace(first.details, name="Second"),
+            git=GitInfo("changes", modified=1),
+            launchers=(self.root / "Second" / "Example",),
+        )
+        w.records[other.path] = other
+        w.render()
+        self.wait()
+        tiles = list(w.tiles.values())
+        QTest.mouseClick(tiles[0].preview, Qt.MouseButton.LeftButton)
+        QTest.keyClick(tiles[0], Qt.Key.Key_Right)
+        self.assertEqual(w.dock.item, tiles[1].item)
+        self.assertIsNone(w.detail)
+        height = w.scroller.height()
+        QTest.mouseClick(w.dock.toggle, Qt.MouseButton.LeftButton)
+        self.wait()
+        self.assertGreater(w.scroller.height(), height)
+        self.assertTrue(Preferences(w.prefs.file).collapsed)
+        self.assertIn("Show panel", w.dock.toggle.accessibleName())
+        for section in (2, 3, 4, 5):
+            w.tabs[section].click()
+            self.wait()
+            self.assertIn(other.path, w.section_view.rows)
+            self.assertTrue(w.dock.body.isHidden())
+            self.assertEqual(w.sort.findText("Last GitHub release"), -1)
+        w.dock.toggle.click()
+        self.assertFalse(Preferences(w.prefs.file).collapsed)
+
+    def test_grid_many_projects_and_keyboard_access(self):
+        from dataclasses import replace
+
+        w = self.w
+        first = w.records[self.project]
+        for i in range(40):
+            path = self.root / f"Example {i}"
+            w.records[path] = replace(
+                first, path=path, details=replace(first.details, name=path.name, images=())
+            )
+        w.render()
+        self.wait()
+        self.assertEqual(len(w.tiles), 36)
+        QTest.keyClick(w.search, Qt.Key.Key_Down)
+        self.assertTrue(w.tiles[w.selected].hasFocus())
+        w.page_to(1)
+        self.wait()
+        self.assertEqual(len(w.tiles), 5)
+        selected = w.selected
+        w.switch(True)
+        self.assertEqual(w.selected, selected)
+        self.assertTrue(w.tiles[selected].compact)
+        self.assertEqual(w.dock.item.path, selected)
+
+    def test_release_sort_in_both_views_and_cached(self):
+        from dataclasses import replace
+
+        from dashboard.views import Excerpt
+
+        w = self.w
+        first = w.records[self.project]
+        first = replace(first, git=GitInfo("clean", github="example/one"))
+        other = replace(first, path=self.root / "Second", git=GitInfo("clean", github="example/two"))
+        w.records = {p.path: p for p in (other, first)}
+        w.prefs.release_access = "public"
+        with patch("dashboard.releases.latest", side_effect=[1700000000, 0]) as fetch:
+            w.sort.setCurrentText("Last GitHub release")
+            self.wait()
+            for view in w.views:
+                view.click()
+                self.wait()
+                self.assertEqual(w.results(), [first, other])
+                self.assertTrue(
+                    any(
+                        label.text().startswith("2023-")
+                        for label in w.tiles[first.path].findChildren(Excerpt)
+                    )
+                )
+            self.assertEqual(fetch.call_count, 2)
+        self.assertTrue(Preferences(w.prefs.file).release_sort)
 
     def test_folder_removal_does_not_remove_files(self):
         dlg = Folders(self.w)
@@ -443,7 +551,7 @@ class DashboardTests(unittest.TestCase):
             w.resize(width, 750)
             self.wait()
             mode, palette = w.mode_button.geometry(), w.palette_button.geometry()
-            self.assertEqual(mode.left(), w.header.contentsMargins().left())
+            self.assertGreater(mode.left(), w.menus.geometry().right())
             self.assertTrue(0 < palette.left() - mode.right() < 10)
             self.assertEqual(mode.center().y(), palette.center().y())
             self.assertFalse(w.search_group.geometry().intersects(palette))
@@ -771,7 +879,7 @@ class DashboardTests(unittest.TestCase):
         self.w.back()
         self.w.resize(770, 540)
         self.wait()
-        self.assertEqual(self.w.columns, 1)
+        self.assertEqual(self.w.columns, 2)
         self.assertEqual(self.w.scroller.horizontalScrollBar().maximum(), 0)
 
     def test_close_during_refresh_signals_last_window(self):

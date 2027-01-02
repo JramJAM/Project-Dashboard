@@ -20,6 +20,9 @@ from PySide6.QtWidgets import (
 )
 
 PATHS = {
+    "up": "M5 15l7-7 7 7",
+    "down": "M5 9l7 7 7-7",
+    "more": "M4 12a1 1 0 1 0 .01 0 M12 12a1 1 0 1 0 .01 0 M20 12a1 1 0 1 0 .01 0",
     "sun": "M12 6.4a5.6 5.6 0 1 0 .01 0 M12 1v2.5 M12 20.5V23 M1 12h2.5 M20.5 12H23 M4.2 4.2 6 6 M18 18l1.8 1.8 M4.2 19.8 6 18 M18 6l1.8-1.8",
     "moon": "M12 2a10 10 0 1 0 10 11.2A7.6 7.6 0 0 1 12 2Z",
     "palette": "M12 2C6.3 2 1.8 6.6 1.8 12.1S6.5 22 12 22c2.2 0 3.2-1.8 2-3.7-.9-1.5-.3-2.8 1.6-2.8H18c2.9 0 4.3-1.9 4.3-4.5C22.3 6 17.4 2 12 2Z",
@@ -496,9 +499,12 @@ class Theme(QObject):
         QFrame#side {{ border-right: 1px solid {self.line}; }}
         QFrame#panel, QFrame#tile {{ background: {self.card}; border: 1px solid {self.line}; border-radius: 13px; }}
         QFrame#tile:hover {{ border-color: {mix(self.line, self.accent, 0.45)}; }}
+        QFrame#dockBody {{ background: {self.card}; }}
+        QFrame#tile {{ border-radius: 5px; }}
+        QFrame#tile:focus, QFrame#tile[selected="true"] {{ border: 2px solid {self.focus}; background: {mix(self.card, self.soft, .26)}; }}
         QFrame#divider {{ background: {self.line}; max-height: 1px; min-height: 1px; }}
         QLabel {{ background: transparent; border: 0; }}
-        QLabel#title {{ font-size: {px(25)}px; font-weight: 650; }}
+        QLabel#title {{ font-size: {px(19)}px; font-weight: 650; }}
         QLabel#heading {{ font-size: {px(20)}px; font-weight: 600; }}
         QLabel#sub {{ font-size: {px(16)}px; font-weight: 600; }}
         QLabel#muted {{ color: {self.muted}; }}
@@ -520,7 +526,7 @@ class Theme(QObject):
         QPushButton {{ font-weight: 500; }}
         QPushButton[square="true"] {{ padding: 0; }}
         QPushButton#flat, QPushButton#nav, QPushButton#name, QPushButton#appearance {{ background: transparent; color: {self.ink}; border-color: transparent; }}
-        QPushButton#nav {{ color: {self.nav_text}; text-align: left; padding: 0 10px; min-height: {px(37)}px; }}
+        QPushButton#nav {{ color: {self.nav_text}; text-align: center; padding: 0; min-height: {px(37)}px; }}
         QPushButton#name {{ text-align: left; font-size: {px(17)}px; font-weight: 600; padding: 0; }}
         QPushButton#folderPath {{ text-align: right; font-size: {px(12)}px; padding: 0 2px; background: transparent; border-color: transparent; color: {self.link}; }}
         QPushButton#folderPath:hover {{ text-decoration: underline; color: {self.link_hover}; }}

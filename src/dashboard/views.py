@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from html import escape
+
+from PySide6.QtCore import QEvent, QSize, Qt
 from PySide6.QtGui import QFontMetrics, QShortcut, QTextLayout
 from PySide6.QtWidgets import (
     QApplication,
@@ -39,8 +41,9 @@ class Excerpt(QLabel):
         self.setTextFormat(Qt.TextFormat.PlainText)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.setFixedHeight((theme.font + 6) * lines + 2)
-        self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.setAccessibleName(self.source)
+        self.setToolTip(f"<qt>{escape(self.source)}</qt>")
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -75,10 +78,11 @@ def indicator(key, text, color="muted", tip=""):
     image.setProperty("tone", color)
     theme.paint_indicator(image)
     row.addWidget(image)
-    info = label(text, "small")
-    info.setProperty("tone", color)
-    theme.paint_indicator(info)
-    row.addWidget(info)
+    if text:
+        info = label(text, "small")
+        info.setProperty("tone", color)
+        theme.paint_indicator(info)
+        row.addWidget(info)
     if tip:
         w.setToolTip(tip)
     return w
@@ -103,12 +107,18 @@ class FolderPath(QPushButton):
         self.setAccessibleName("Open project folder " + self.path)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setIconSize(QSize(16, 16))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         metrics = self.fontMetrics()
         width = self.width() - 8  # Leave room for the focus border and padding.
         text = self.path
+        if self.property("glyph"):
+            width -= self.iconSize().width() + 6
+            if width < metrics.horizontalAdvance("...abc"):
+                self.setText("")
+                return
         full_width = metrics.horizontalAdvance(text)
         if full_width > width:
             # Let Qt preserve character clusters, allowing for three literal dots.
@@ -120,24 +130,22 @@ class FolderPath(QPushButton):
         self.setText(text.replace("&", "&&"))
 
 
-def actions(owner, item, layout, *, on_card=False):
-    if on_card:
-        folder = FolderPath(item.path)
-        folder.clicked.connect(lambda: owner.open_folder(item))
-        layout.addWidget(folder, 1)
-    else:
-        layout.addWidget(
-            button("Folder", "folder", lambda: owner.open_folder(item), "Open project folder")
-        )
+def actions(owner, item, layout):
+    layout.addWidget(button("Folder", "folder", lambda: owner.open_folder(item), "Open project folder"))
+    launch_button(owner, item, layout)
+
+
+def launch_button(owner, item, layout, *, split=False):
     target = owner.prefs.target(item)
     launch = button(
         "Launch" if target else "Set up",
-        "play" if target else "add",
+        "play" if target else "settings",
         lambda: owner.launch(item),
         "Launch program · Right-click for launch options" if target else "Choose a local program",
         "primary" if target else "",
         15,
     )
+    launch.setAccessibleName(("Launch " if target else "Set up ") + item.details.name)
     layout.addWidget(launch)
     launch.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
 
@@ -150,62 +158,195 @@ def actions(owner, item, layout, *, on_card=False):
     for key in ("Shift+F10", "Menu"):
         shortcut = QShortcut(key, launch, activated=options)
         shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+    if split and target:
+        menu = button("", "down", None, "Launch options for " + item.details.name, size=14)
+        menu.clicked.connect(lambda: options())
+        layout.addWidget(menu)
+    return launch
 
 
-def stats(item):
-    row = box(gap=14)
+def git_status(item):
     status, color = state(item.git)
-    row.addWidget(indicator("git", status, color))
-    count = len(item.details.issues)
-    row.addWidget(indicator("tasks", f"{count} task" + ("" if count == 1 else "s")))
-    row.addStretch()
-    row.addWidget(indicator("time", date_label(item.activity), tip=date_label(item.activity, True)))
-    return row
+    if item.git.state == "changes":
+        changes = [
+            f"{getattr(item.git, key)} {key}"
+            for key in ("conflicts", "staged", "modified", "untracked")
+            if getattr(item.git, key)
+        ]
+        if len(changes) == 1:
+            status = changes[0]
+    field = Excerpt(status)
+    field.setProperty("tone", color)
+    theme.paint_indicator(field)
+    if item.git.note:
+        field.setToolTip(f"<qt>{escape(item.git.note)}</qt>")
+    return field
 
 
 class Tile(QFrame):
     def __init__(self, owner, item: Project, compact):
         super().__init__(objectName="tile")
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.item = item
         self.compact = compact
         self.owner = owner
         d = item.details
-        outer = box(self, not compact, 10, 9 if not compact else 16)
-        self.preview = Preview(item, self.open)
-        if compact:
-            self.preview.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-            self.preview.setFixedSize(148, 102)
-        else:
-            self.preview.setFixedHeight(round(159 * theme.scale))
-        outer.addWidget(self.preview)
-        body = box(vertical=True, gap=4)
-        if not compact:
-            body.setContentsMargins(6, 0, 6, 5)
-        outer.addLayout(body, 2 if compact else 1)
-        row = box(gap=5)
+        self.preview = Preview(item, self.select)
+        self.preview.setProperty("thumbnail", True)
+        self.preview.installEventFilter(self)
+        self.preview.setToolTip(f"<qt>{escape(d.description or d.name)}</qt>")
+        self.preview.setAccessibleName("Select " + d.name)
         self.name = button("", "", self.open, "View " + d.name, "name")
         self.name.setProperty("square", False)
         self.name.setMinimumWidth(0)
         self.name.setMaximumWidth(16777215)
         self.name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        row.addWidget(self.name, 1)
-        row.addWidget(favorite(owner, item))
-        body.addLayout(row)
-        body.addWidget(Excerpt(d.description or "No README description found.", 1 if compact else 2))
-        body.addSpacing(4)
-        body.addLayout(stats(item))
-        controls = box(gap=7)
-        if not compact:
-            body.addSpacing(7)
-            controls.addWidget(label(d.stack, "muted"))
-        actions(owner, item, controls, on_card=True)
-        if compact:
-            outer.addLayout(controls, 1)
+        self.more = button("", "more", self.menu, "Project options for " + d.name, "flat")
+        star = favorite(owner, item)
+        fields = box(vertical=not compact, gap=7 if compact else 4)
+        fields.addWidget(Excerpt(d.stack, muted=False), 2)
+        branch = box(gap=4)
+        branch.addWidget(indicator("git", ""))
+        branch.addWidget(Excerpt(item.git.branch or "—"), 1)
+        fields.addLayout(branch, 3 if compact else 2)
+        fields.addWidget(git_status(item), 2)
+        count = len(d.issues)
+        fields.addWidget(Excerpt(f"{count} task" + ("" if count == 1 else "s")), 2)
+        stamp = date_label(item.activity)
+        by_release = owner.section == 0 and owner.prefs.release_sort
+        if by_release:
+            stamp = owner.release_label(item)
+        date = Excerpt(stamp)
+        if by_release:
+            date.setMinimumWidth(date.fontMetrics().horizontalAdvance("0000-00-00") + 3)
+        date.setObjectName("small")
+        date.setToolTip(f"{stamp} · Last activity: {date_label(item.activity, True)}")
+        folder = FolderPath(item.path)
+        folder.setProperty("glyph", "folder")
+        paint_icon(folder)
+        folder.clicked.connect(lambda: owner.open_folder(item))
+        row = box(self, not compact, 8, 7)
+        if owner.section == 1 and owner.specialized and owner.width() >= 920 * theme.scale:
+            self.preview.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            self.preview.setFixedSize(round(214 * theme.scale), round(120 * theme.scale))
+            row.setDirection(row.Direction.LeftToRight)
+            row.addWidget(self.preview)
+            body = box(vertical=True, gap=6)
+            heading = box(gap=5)
+            heading.addWidget(star)
+            heading.addWidget(self.name, 2)
+            heading.addWidget(date, 1)
+            body.addLayout(heading)
+            body.addWidget(Excerpt(item.git.summary or d.description, muted=False))
+            fields.setDirection(fields.Direction.LeftToRight)
+            body.addLayout(fields)
+            row.addLayout(body, 1)
+            controls = box(gap=6)
+            controls.addWidget(folder)
+            folder.setFixedWidth(42)
+            row.addLayout(controls)
+        elif compact:
+            self.preview.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            self.preview.setFixedSize(round(60 * theme.scale), round(34 * theme.scale))
+            row.addWidget(star)
+            row.addWidget(self.preview)
+            row.addWidget(self.name, 4)
+            row.addLayout(fields, 9)
+            row.addWidget(date, 2)
+            row.addWidget(folder, 2)
+            controls = row
         else:
-            body.addLayout(controls)
+            heading = box(gap=3)
+            heading.addWidget(star)
+            heading.addWidget(self.name, 1)
+            heading.addWidget(self.more)
+            row.addLayout(heading)
+            body = box(gap=10)
+            self.preview.setFixedHeight(round(99 * theme.scale))
+            body.addWidget(self.preview, 5)
+            body.addLayout(fields, 3)
+            row.addLayout(body)
+            row.addWidget(divider())
+            controls = box(gap=6)
+            controls.addWidget(folder, 2 if by_release else 6)
+            controls.addWidget(date, 4)
+            row.addLayout(controls)
+        launch_row = box(gap=2)
+        self.launch = launch_button(owner, item, launch_row, split=True)
+        if compact:
+            # Keep the same column widths for Launch and Set up.
+            launch_box = QWidget()
+            launch_box.setLayout(launch_row)
+            launch_box.setFixedWidth(round(137 * theme.scale))
+            controls.addWidget(launch_box)
+        else:
+            controls.addLayout(launch_row)
+        if not self.more.parent():
+            row.addWidget(self.more)
+        self.set_selected(owner.selected == item.path)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAccessibleName(d.name)
+
+    def set_selected(self, selected):
+        if self.property("selected") == selected:
+            return
+        self.setProperty("selected", selected)
+        self.launch.setObjectName("primary" if selected and self.owner.prefs.target(self.item) else "")
+        for control in (self, self.launch):
+            control.style().unpolish(control)
+            control.style().polish(control)
+            control.update()
+        paint_icon(self.launch)
+
+    def contextMenuEvent(self, event):
+        self.owner.project_menu(
+            self.item,
+            self.mapToGlobal(self.rect().center())
+            if event.reason() == event.Reason.Keyboard
+            else event.globalPos(),
+        )
+
+    def keyPressEvent(self, event):
+        key = event.key()
+        if key in (Qt.Key_Return, Qt.Key_Enter):
+            self.open()
+        elif key == Qt.Key_Space:
+            self.select()
+        elif key in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down):
+            step = {
+                Qt.Key_Left: -1,
+                Qt.Key_Right: 1,
+                Qt.Key_Up: -self.owner.columns,
+                Qt.Key_Down: self.owner.columns,
+            }[key]
+            tiles = list(self.owner.tiles.values())
+            index = tiles.index(self) + step
+            if 0 <= index < len(tiles):
+                tile = tiles[index]
+                tile.select()
+                tile.setFocus()
+                self.owner.scroller.ensureWidgetVisible(tile)
+        else:
+            super().keyPressEvent(event)
+
+    def menu(self):
+        self.owner.project_menu(self.item, self.more.mapToGlobal(self.more.rect().bottomLeft()))
+
+    def select(self):
+        self.owner.select_project(self.item.path)
+
+    def eventFilter(self, watched, event):
+        if watched is self.preview and event.type() == QEvent.Type.MouseButtonDblClick:
+            self.mouseDoubleClickEvent(event)
+            return True
+        return super().eventFilter(watched, event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.open()
+        else:
+            super().mouseDoubleClickEvent(event)
 
     def open(self):
         self.owner.show_project(self.item.path)
@@ -224,7 +365,7 @@ class Tile(QFrame):
         if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(
             event.position().toPoint()
         ):
-            self.open()
+            self.select()
         else:
             super().mouseReleaseEvent(event)
 

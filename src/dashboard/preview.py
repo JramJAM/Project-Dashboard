@@ -118,27 +118,33 @@ class Preview(QAbstractButton):
         p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
         w, h = self.width(), self.height()
         frame = QRectF(0, 0, w, h)
+        thumbnail = self.property("thumbnail")
+        radius = 3 if thumbnail else 9
         clip = QPainterPath()
-        clip.addRoundedRect(frame, 9, 9)
+        clip.addRoundedRect(frame, radius, radius)
         p.setClipPath(clip)
         a, b = self.colors
         gradient = QLinearGradient(0, 0, w, h)
         gradient.setColorAt(0, QColor(a))
         gradient.setColorAt(1, QColor(b))
-        p.fillRect(frame, gradient if not theme.high else QColor(theme.bg))
+        p.fillRect(frame, gradient if not (theme.high or thumbnail) else QColor(theme.bg))
         if not self.image.isNull():
             iw, ih = self.image.width(), self.image.height()
-            ratio = min((w - 20) / iw, (h - 18) / ih)
+            ratio = min(w / iw, h / ih) if thumbnail else min((w - 20) / iw, (h - 18) / ih)
             dest = QRectF((w - iw * ratio) / 2, (h - ih * ratio) / 2, iw * ratio, ih * ratio)
             if self.big:
                 p.fillRect(frame, QColor(theme.canvas))
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(0, 0, 0, 45))
-            p.drawRoundedRect(dest.adjusted(-2, 0, 2, 4), 6, 6)
-            image_clip = QPainterPath()
-            image_clip.addRoundedRect(dest, 5, 5)
-            p.setClipPath(image_clip)
+            if not thumbnail:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(0, 0, 0, 45))
+                p.drawRoundedRect(dest.adjusted(-2, 0, 2, 4), 6, 6)
+                image_clip = QPainterPath()
+                image_clip.addRoundedRect(dest, 5, 5)
+                p.setClipPath(image_clip)
             p.drawImage(dest, self.image)
+        elif thumbnail:
+            size = min(w, h, 40) // 2
+            icon("code", theme.muted).paint(p, (w - size) // 2, (h - size) // 2, size, size)
         else:
             p.setPen(QPen(QColor(255, 255, 255, 29), 1))
             for i in range(12):
@@ -159,7 +165,7 @@ class Preview(QAbstractButton):
             p.setClipping(False)
             p.setPen(QPen(QColor(theme.accent), 3))
             p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawRoundedRect(frame.adjusted(1, 1, -1, -1), 9, 9)
+            p.drawRoundedRect(frame.adjusted(1, 1, -1, -1), radius, radius)
         p.end()
 
 

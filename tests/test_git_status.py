@@ -38,6 +38,10 @@ class GitStatusTests(unittest.TestCase):
     def write(self, name, data):
         (self.project / name).write_text(data, encoding="utf-8")
 
+    def test_worker_passes_only_github_slug(self):
+        self.repo.remotes.create("origin", "git@github.com:Example/Studio.git")
+        self.assertEqual(read_git(self.project).github, "example/studio")
+
     def test_missing_and_empty(self):
         self.assertEqual(read_git(self.root).state, "none")
         self.assertEqual(read_git(self.project / ".git").state, "none")

@@ -13,7 +13,8 @@ from time import time
 from . import APP_NAME
 from .models import Project
 
-FILTERS = ("All projects", "Favorites", "Git changes", "Open tasks", "Runnable")
+FILTERS = ("All projects", "Favorites", "Git changes", "Open tasks", "Runnable", "Folders")
+RELEASE_SORT = "Last GitHub release"
 SORTS = ("Last activity", "Name", "Most tasks", "Git changes")
 
 
@@ -85,7 +86,13 @@ class Preferences:
             if isinstance(choices, dict)
             else {}
         )
-        self.list_view = data.get("list") is True
+        # Start Workstation in Grid once, even when upgrading from legacy List.
+        self.list_view = data.get("workstation_grid") is False
+        self.collapsed = data.get("collapsed") is True
+        access = data.get("release_access")
+        self.release_access = access if access in ("public", "signed") else ""
+        self.release_sort = bool(self.release_access and data.get("release_sort") is True)
+        self.release_dates = {}
         # Only an explicit JSON false opts out. Old or malformed preferences ask.
         self.ask_before_launch = data.get("ask_before_launch") is not False
         self.sort = data.get("sort") if data.get("sort") in SORTS else SORTS[0]
@@ -95,7 +102,10 @@ class Preferences:
             roots=list(map(str, self.roots)),
             favorites=sorted(map(str, self.stars)),
             launchers={str(k): str(v) for k, v in self.selected.items()},
-            list=self.list_view,
+            workstation_grid=not self.list_view,
+            collapsed=self.collapsed,
+            release_sort=self.release_sort,
+            release_access=self.release_access,
             ask_before_launch=self.ask_before_launch,
             sort=self.sort,
         )
@@ -125,6 +135,7 @@ class Preferences:
             item.git.state == "changes",
             bool(item.details.issues),
             bool(self.target(item)),
+            True,
         )
 
 
@@ -155,6 +166,9 @@ def query(items, prefs: Preferences, text="", section=0, folder=None):
 
     def key(p):
         git = p.git
+        if section == 0 and prefs.release_sort:
+            stamp = prefs.release_dates.get(git.github) or 0
+            return -stamp, p.details.name.casefold(), str(p.path)
         rank = {
             "Last activity": -p.activity,
             "Name": 0,

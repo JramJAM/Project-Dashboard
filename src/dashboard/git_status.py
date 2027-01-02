@@ -147,6 +147,21 @@ def _check_metadata(path: Path) -> None:
         raise _Restricted
 
 
+def github_slug(url):
+    """Only pass an owner and repo, never a remote URL or embedded credentials."""
+    match = re.fullmatch(
+        r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+        r"([a-z0-9-]{1,39})/([a-z0-9_.-]{1,104})/?",
+        url or "",
+        re.IGNORECASE | re.ASCII,
+    )
+    if match:
+        name = match[2].lower().removesuffix(".git")
+        if name.strip("."):
+            return f"{match[1].lower()}/{name}"
+    return ""
+
+
 def _inspect(path: Path) -> GitInfo:
     _check_metadata(path)
     import pygit2
@@ -175,7 +190,12 @@ def _inspect(path: Path) -> GitInfo:
             modified += bool(flags & worktree)
             untracked += bool(flags & F.WT_NEW)
     state = "changes" if staged or modified or untracked or conflicts else "clean"
+    try:
+        github = github_slug(repo.remotes["origin"].url)
+    except (KeyError, ValueError, pygit2.GitError, UnicodeError):
+        github = ""
     changes = {
+        "github": github,
         "state": state,
         "staged": staged,
         "modified": modified,
