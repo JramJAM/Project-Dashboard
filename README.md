@@ -4,15 +4,15 @@
 
 JAM Project Dashboard puts your local projects in one place. Browse screenshots, see what changed, find unfinished work and open a project or its built application.
 
-The dashboard reads files on your computer. It does not upload your projects, contact Git hosting services or run project code during a scan. You can use it without signing in.
+The dashboard reads files on your computer. Scanning stays local and never runs project code. The optional GitHub release sort requests dates from GitHub after you enable access. You can use it without signing in.
 
 ![Dark dashboard showing six sample projects, their previews, Git status, tasks, activity and launch controls](docs/screenshots/overview.png)
 
 ## Getting Started
 
 1. Open **JAM Project Dashboard**. The first scan checks common project locations under your home folder and Documents. When you run the dashboard from its own checkout or the build inside it, the scan also includes neighboring projects. The dashboard leaves itself out of the project list.
-2. Choose **Manage folders** or press **Ctrl+O**. Add a project folder or a folder containing several projects. Choose **Apply**.
-3. Wait for the Git checks to finish. Select a project name or preview to see its details. Use **Back** or **Esc** to return.
+2. Choose **File → Manage folders** or press **Ctrl+O**. Add a project folder or a folder containing several projects. Choose **Apply**.
+3. Wait for the Git checks to finish. Select a card to see its overview in the lower panel. Double-click the card or choose **Project → Project details** for the full view. Use **Back** or **Esc** to return.
 
 Removing a folder from the list only stops scanning it. Your projects stay where they are. The dashboard saves your folder choices, favorites, sort order, view and launch choices in your local user account. Project descriptions, screenshots and task results stay in memory during use.
 
@@ -22,14 +22,28 @@ Removing a folder from the list only stops scanning it. Your projects stay where
 
 - Press **Ctrl+K** or **Ctrl+F** to search. Try a project name, language, branch, file path, description, latest commit or task. Press **Enter** to open the first match.
 - Select the star on a project to add it to **Favorites**. Select it again to remove it.
-- Choose **Git changes**, **Open tasks** or **Runnable** to narrow the list. The numbers in the sidebar count projects. Choose a folder to see projects under it.
-- Sort by last activity, name, most tasks or Git changes. Switch between the grid and list with the buttons beside the sort menu. Narrow windows use cards to keep the controls visible.
-- Choose **Refresh** or press **F5** after changing your files, building an app or fetching Git updates.
+- Choose **Git changes**, **Open tasks** or **Runnable** to narrow the list. Use the left toolbar or **View** to change sections. Choose **Folders** to browse by location.
+- Sort by last activity, name, most tasks or Git changes. **Recently Launched** uses the last time Dashboard successfully started a program or handed a file to the desktop. Switching windows and editing files leave this local history unchanged. Switch between the grid and list with the buttons beside the sort menu. Narrow windows use cards to keep the controls visible.
+- Choose **File → Refresh** or press **F5** after changing your files, building an app or fetching Git updates.
 - Press **Ctrl+Q** to close the dashboard. If a scan is running, the dashboard waits for the active checks to stop.
+
+### Work with the selected project
+
+In **All projects**, use **Grid** for previews or **List** to compare more projects. In the lower panel, choose **Overview**, **Screenshots** or **Launch settings**. Use **Collapse panel** for more space and the same control to reopen it. Dashboard remembers this choice.
+
+Choose **Last GitHub release** to sort by publication date, newest first. Published prereleases count. Projects without dates appear last. This is separate from commits and tags.
+
+Before enabling access, note that Dashboard sends GitHub origin owner and repository names, including private names, to GitHub. It caches dates in memory for 30 minutes. Choose **Public releases only** or **Use existing GitHub sign-in**. The latter uses GH_TOKEN, GITHUB_TOKEN or GitHub CLI without saving the token. To turn requests off, open **Tools → GitHub release access** and choose **Off — stay offline**.
+
+### Launch from the keyboard
+
+While Dashboard is running, press **Ctrl+Alt+J** on Windows or X11, or choose **Tools → Quick Launch**. Type a project name, use the arrow keys to select a match and press **Enter**. Press **Esc** to dismiss the search.
+
+Open **Tools → Launcher settings** to change or disable the shortcut. If another app uses it, choose a different combination. You can also enable **Minimize Dashboard to the tray after launch**. This starts off. When a tray is available, use the Dashboard icon to restore the window, open Quick Launch or quit.
 
 ### Change the appearance
 
-The **sun** at the top left means light mode and the **moon** means dark mode. Click it to switch between the two versions of your theme. If you have no linked pair selected, the button switches to the opposite standard mode. Right-click or Shift-click it to restore **System Default** and follow your desktop again.
+The **sun** at the top right means light mode and the **moon** means dark mode. Click it to switch between the two versions of your theme. If you have no linked pair selected, the button switches to the opposite standard mode. Right-click or Shift-click it to restore **System Default** and follow your desktop again.
 
 Open the **palette** beside it. The dashboard comes with 13 themes, each with a light and a dark version.
 
@@ -76,7 +90,9 @@ The dashboard reads both files at startup and whenever you reopen **Color themes
 
 Select the folder path on a card or list row to open the project in your file manager. If the path starts with `...`, only the end fits. Hover over it to see the full path. In project details, select **Folder**.
 
-Choose **Launch** to review the program and working folder. **Only launch software you trust.** The dashboard asks by default, with **Cancel** selected.
+Choose **Switch To** to activate a matching running application. Use the drop-down beside it and choose **Launch another instance** to start it again. Dashboard looks for a desktop window owned by the exact executable. Scripts, documents and background processes may have no matching window.
+
+Choose **Launch** to review the file and its location. **Only open files and programs you trust.** The dashboard asks by default, with **Cancel** selected.
 
 ![Launch confirmation showing the sample program, working folder and unchecked option to skip future confirmations](docs/screenshots/launch.png)
 
@@ -85,14 +101,16 @@ To skip this question for **all projects**, check **Don’t ask again for any pr
 ### Change a project's launch path
 
 1. Right-click **Launch** on a card, in the list or in project details. Choose **Edit path…**. You can also focus the button and press **Shift+F10**. If you see **Set up**, select it to open the same settings.
-2. Review the current path. Pick a detected build or choose **Browse** to select a Windows executable or Linux executable binary inside the project.
+2. Review the current path. Pick a detected build or choose **Browse** to select any regular file inside the project. You can choose a Windows .exe, .bat or .cmd file, a Linux executable or a document that opens with its usual application. Automatic detection looks only for native programs.
 3. Choose **Save** to remember this program for just this project. Choose **Cancel** to leave the path unchanged. To return to the suggested build, select **Automatic detection** and save.
+
+If a rebuild moves the saved file, open **Launch settings**. Check the suggested replacement, choose **Select suggestion** and review the full path before choosing **Save**. If there is no suitable match, choose **Browse**. Saving a path never starts the app.
 
 ## System Requirements
 
 - A 64-bit Windows or Linux computer with a graphical desktop. Use a build made for your operating system and processor.
 - Read access to local project folders. Git information requires a readable Git working tree. The portable builds include the Git reader and Python runtime.
-- On Linux, a compatible desktop runtime for Qt 6 and an X11 or Wayland session. The file manager action uses your desktop's folder handler.
+- On Linux, a compatible desktop runtime for Qt 6 and an X11 or Wayland session. On Wayland, use Quick Launch from Tools and switch windows through the desktop. X11 window switching needs a compatible window manager and the XRes library (libxcb-res.so.0).
 
 ## Installation
 
@@ -113,7 +131,8 @@ Keep the lowercase `app` folder beside the launcher. It contains the program's s
 | A theme is missing | Choose a valid JAM Theme Builder JSON file up to 16 MiB. Older version 2 files also work. Check both versions of a linked card. If another window changed a file, reopen **Color themes** before trying again. If one file is damaged, the other still works. |
 | My colors do not appear | System high contrast takes priority. When you leave high contrast, the dashboard restores your choice. |
 | Git is unavailable or looks different | Refresh and check the repository in your Git app. A slow query, unusual repository layout or external configuration can prevent a check. Personal Git settings and filters may give different results in other tools. |
-| A launch fails | Check the file still exists inside the project and matches this operating system. Choose it again in **Launch settings**. Scripts, shortcuts, symbolic links and junctions are unsupported. |
+| Release dates are missing | Check the GitHub origin, your access and your connection. GitHub rate limits can delay updates. Cached dates may still appear. |
+| A launch fails | Check the file still exists inside the project and matches this operating system. Choose it again in **Launch settings**. Avoid symbolic links and junctions. For documents, check your default application. |
 | The app will not open | Restore the complete matching `app` folder beside the launcher. On Linux, check execute permission and your desktop's Qt runtime requirements. |
 
 The project uses the [MIT License with Commons Clause v1.0](LICENSE). See the [third-party notices](THIRD-PARTY-NOTICES.txt) for included components.
