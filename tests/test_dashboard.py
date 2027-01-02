@@ -394,7 +394,7 @@ class DashboardTests(unittest.TestCase):
             run.assert_not_called()
             QTimer.singleShot(50, lambda: respond(True))
             self.w.launch(item)
-            run.assert_called_once_with(self.project, target)
+            run.assert_called_once_with(self.project, target, manual=True)
         self.assertTrue(
             all(str(target) in text and str(target.parent) in text and cancel for text, cancel in dialogs)
         )
@@ -432,6 +432,35 @@ class DashboardTests(unittest.TestCase):
         self.assertIsInstance(menu, QMenu)
         self.assertEqual(menu.actions()[0].text(), "Edit path…")
         return menu
+
+    def test_custom_file_browse_save_refresh_and_launch(self):
+        w = self.w
+        file = self.project / "Example files" / "Open this.cmd"
+        file.parent.mkdir()
+        file.write_text("Fictional test data")
+
+        def choose():
+            dialog = self.app.activeModalWidget()
+            next(b for b in dialog.findChildren(QPushButton) if b.text() == "Browse").click()
+            dialog.accept()
+
+        with (
+            patch("dashboard.window.QFileDialog.getOpenFileName", return_value=(str(file), "")) as browse,
+            patch("dashboard.window.run_launcher") as run,
+        ):
+            QTimer.singleShot(50, choose)
+            w.configure(self.tile().item)
+            self.assertEqual(browse.call_args.args[3], "All files (*)")
+            w.prefs = Preferences(w.prefs.file)
+            w.refresh()
+            self.wait()
+            item = self.tile().item
+            self.assertEqual(w.prefs.target(item), file)
+            self.assertIn(item, query([item], w.prefs, section=4))
+            run.assert_not_called()
+            w.prefs.ask_before_launch = False
+            self.tile().launch.click()
+            run.assert_called_once_with(self.project, file, manual=True)
 
     def test_edit_launch_path_across_views(self):
         w = self.w
@@ -514,12 +543,12 @@ class DashboardTests(unittest.TestCase):
             QTimer.singleShot(40, lambda: respond("Launch"))
             w.launch(item)
             self.assertEqual(seen, [(True, False, "Don’t ask again for any project")] * 3)
-            run.assert_called_once_with(self.project, first)
+            run.assert_called_once_with(self.project, first, manual=False)
             w.prefs = Preferences(w.prefs.file)
             self.assertFalse(w.prefs.ask_before_launch)
             with patch("dashboard.window.launch_prompt") as prompt:
                 w.launch(other)
-                run.assert_called_with(other.path, second)
+                run.assert_called_with(other.path, second, manual=False)
                 second.unlink()
                 with patch("dashboard.window.message") as error:
                     w.launch(other)

@@ -23,7 +23,7 @@ def inspect(path, cancelled, chosen):
         launchers = detect_launchers(path) if not cancelled() else ()
         if chosen and chosen not in launchers:
             try:
-                validate_launcher(path, chosen)
+                validate_launcher(path, chosen, manual=True)
             except ValueError:
                 return Project(path, details, GitInfo("pending"), launchers, chosen)
         return Project(path, details, GitInfo("pending"), launchers)

@@ -29,7 +29,7 @@ COLUMNS = {
         ("Activity", 110),
         ("", 48),
     ),
-    4: (("Project", 200), ("Launch program", 230), ("Selection", 106), ("Activity", 110), ("", 184)),
+    4: (("Project", 200), ("Launch file", 230), ("Selection", 106), ("Activity", 110), ("", 184)),
     5: (
         ("Folder / Project", 225),
         ("Language", 126),

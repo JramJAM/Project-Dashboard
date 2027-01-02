@@ -77,17 +77,19 @@ def _native_binary(path: Path) -> bool:
     )
 
 
-def validate_launcher(project: Path, target: Path) -> Path:
+def validate_launcher(project: Path, target: Path, *, manual=False) -> Path:
     """Validate a manual or detected choice. Binary headers do not imply trust."""
     if not project.is_absolute() or not target.is_relative_to(project) or target == project:
-        raise ValueError("Choose a program inside this project folder.")
+        raise ValueError("Choose a file inside this project folder.")
     try:
         info = _check_path(target)
-        if not stat.S_ISREG(info.st_mode) or not _native_binary(target):
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("Choose a regular file.")
+        if not manual and not _native_binary(target):
             kind = "Windows .exe" if _WINDOWS else "Linux ELF file with execute permission"
             raise ValueError(f"Choose a native {kind}.")
     except OSError as exc:
-        raise ValueError(f"Cannot read the selected program. {exc.strerror}") from exc
+        raise ValueError(f"Cannot read the selected file. {exc.strerror}") from exc
     return target
 
 
@@ -201,14 +203,53 @@ def _system_dll_search():
         kernel.SetDllDirectoryW(previous.value or None)
 
 
-def run_launcher(project: Path, target: Path) -> None:
-    """Recheck the chosen file and start it with no shell, arguments or inherited I/O."""
+def _batch_command(target: Path, env: dict[str, str]) -> tuple[str, str]:
+    import ctypes
+
+    directory = ctypes.create_unicode_buffer(32768)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    if not 0 < kernel.GetSystemDirectoryW(directory, len(directory)) < len(directory):
+        raise ctypes.WinError(ctypes.get_last_error())
+    interpreter = str(Path(directory.value) / "cmd.exe")
+    # Expand once inside quotes. Do not interpolate filenames into command syntax.
+    # Disable AutoRun and delayed expansion so %, ! and & in names stay literal.
+    env["JAM_LAUNCH_FILE"] = str(target)
+    return interpreter, '"cmd.exe" /d /v:off /s /c ""%JAM_LAUNCH_FILE%""'
+
+
+def _linux_runnable(target: Path) -> bool:
+    if _native_binary(target):
+        return True
+    if os.access(target, os.X_OK):
+        with target.open("rb") as stream:
+            return stream.read(2) == b"#!"
+    return False
+
+
+def run_launcher(project: Path, target: Path, *, manual=False) -> subprocess.Popen | None:
+    """Revalidate immediately before handing the file to its platform handler."""
     env = _child_environment()
-    target = validate_launcher(project, target)
+    target = validate_launcher(project, target, manual=manual)
+    executable = str(target)
+    args = [executable]
     with _system_dll_search():
-        subprocess.Popen(
-            [str(target)],
-            executable=str(target),
+        if manual and _WINDOWS:
+            suffix = target.suffix.lower()
+            if suffix in (".bat", ".cmd"):
+                executable, args = _batch_command(target, env)
+            elif suffix != ".exe":
+                os.startfile(str(target), "open", cwd=str(target.parent))
+                return
+        elif manual and not _linux_runnable(target):
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(target))):
+                raise OSError("The desktop could not open this file. Check its default application.")
+            return
+        return subprocess.Popen(
+            args,
+            executable=executable,
             cwd=target.parent,
             shell=False,
             env=env,

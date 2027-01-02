@@ -67,6 +67,49 @@ class LauncherTests(unittest.TestCase):
             with self.subTest(path=bad), self.assertRaises(ValueError):
                 launch.validate_launcher(self.root, bad)
 
+    def test_manual_files_and_associations(self):
+        for name in ("a file", "notes & plans.txt", "custom.filetype"):
+            file = self.root / name
+            file.write_text("Sample")
+            self.assertEqual(launch.validate_launcher(self.root, file, manual=True), file)
+            self.assertNotIn(file, launch.detect_launchers(self.root))
+            with patch.object(launch.subprocess, "Popen") as start:
+                if os.name == "nt":
+                    with patch.object(os, "startfile") as opened:
+                        launch.run_launcher(self.root, file, manual=True)
+                        opened.assert_called_once_with(str(file), "open", cwd=str(self.root))
+                else:
+                    with patch("PySide6.QtGui.QDesktopServices.openUrl", return_value=True) as opened:
+                        launch.run_launcher(self.root, file, manual=True)
+                        self.assertEqual(opened.call_args.args[0].toLocalFile(), str(file))
+                start.assert_not_called()
+            file.unlink()
+            with self.assertRaises(ValueError):
+                launch.run_launcher(self.root, file, manual=True)
+        outside = self.root.parent / "outside.txt"
+        outside.write_text("Sample")
+        for bad in (outside, self.root, self.builds):
+            with self.assertRaises(ValueError):
+                launch.validate_launcher(self.root, bad, manual=True)
+
+    def test_manual_scripts_run_in_their_own_folder(self):
+        for suffix in (".bat", ".CMD") if os.name == "nt" else (".sh", ""):
+            folder = self.root / ("Example & scripts " + (suffix[1:] or "plain"))
+            folder.mkdir()
+            script = folder / ("Check & spaces ! %TEMP%" + suffix)
+            script.write_text(
+                "@echo off\necho done>result.txt\n"
+                if os.name == "nt"
+                else "#!/bin/sh\necho done >result.txt\n"
+            )
+            script.chmod(0o755)
+            marker = folder / "result.txt"
+            self.assertNotIn(script, launch.detect_launchers(self.root))
+            self.assertFalse(marker.exists())
+            child = launch.run_launcher(self.root, script, manual=True)
+            self.assertEqual(child.wait(timeout=10), 0)
+            self.assertEqual(marker.read_text().strip(), "done")
+
     def test_linked_build_directory(self):
         outside = self.program("Editor", self.root.parent / "outside")
         link = self.builds / "Editor"
@@ -95,6 +138,8 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(launch.detect_launchers(self.root), ())
         with self.assertRaises(ValueError):
             launch.validate_launcher(self.root, link / outside.name)
+        with self.assertRaises(ValueError):
+            launch.validate_launcher(self.root, link / outside.name, manual=True)
 
     def test_elf_files_require_executable_permission(self):
         path = self.root / "Editor"

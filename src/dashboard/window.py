@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 
@@ -59,11 +58,11 @@ def message(owner, title, text):
 
 def launch_prompt(owner, program):
     dlg = QMessageBox(owner)
-    dlg.setWindowTitle("Launch program?")
+    dlg.setWindowTitle("Launch file?")
     dlg.setTextFormat(Qt.TextFormat.PlainText)
     dlg.setText(
-        "Run this local program? Only continue if you trust the project and its files."
-        f"\n\nProgram\n{program}\n\nWorking folder\n{program.parent}"
+        "Open or run this file? Only continue if you trust it and its associated application."
+        f"\n\nFile\n{program}\n\nFile location\n{program.parent}"
     )
     dlg.setIcon(QMessageBox.Icon.Warning)
     if body := dlg.findChild(QLabel, "qt_msgbox_label"):
@@ -965,13 +964,13 @@ class Dashboard(QMainWindow):
         layout.addWidget(label("Launch settings", "heading"))
         layout.addWidget(
             label(
-                "Choose a program inside this project. Only run software you trust.",
+                "Choose any file inside this project. Only open or run files you trust.",
                 "muted",
                 True,
             )
         )
         items = QComboBox()
-        items.setAccessibleName("Launch program")
+        items.setAccessibleName("Launch file")
         items.addItem("Automatic detection", None)
         choices = list(item.launchers)
         target = self.prefs.selected.get(item.path)
@@ -982,7 +981,7 @@ class Dashboard(QMainWindow):
         items.setCurrentIndex(choices.index(target) + 1 if target else 0)
         info = QPlainTextEdit()
         info.setReadOnly(True)
-        info.setAccessibleName("Program path")
+        info.setAccessibleName("File path")
         info.setMinimumHeight(info.fontMetrics().height() * 3 + 32)
         layout.addWidget(items)
         layout.addWidget(info, 1)
@@ -994,14 +993,14 @@ class Dashboard(QMainWindow):
         def browse():
             path, _ = QFileDialog.getOpenFileName(
                 dlg,
-                "Choose program",
+                "Choose file",
                 str(item.path),
-                "Programs (*.exe)" if os.name == "nt" else "Programs (*)",
+                "All files (*)",
                 options=QFileDialog.Option.DontResolveSymlinks,
             )
             if path:
                 try:
-                    program = validate_launcher(item.path, Path(path))
+                    program = validate_launcher(item.path, Path(path), manual=True)
                 except ValueError as ex:
                     message(dlg, "Cannot use this file", str(ex))
                     return
@@ -1024,9 +1023,9 @@ class Dashboard(QMainWindow):
         if accepted:
             if choice:
                 try:
-                    self.prefs.selected[item.path] = validate_launcher(item.path, choice)
+                    self.prefs.selected[item.path] = validate_launcher(item.path, choice, manual=True)
                 except ValueError as ex:
-                    message(self, "Program unavailable", str(ex))
+                    message(self, "File unavailable", str(ex))
                     return
             else:
                 self.prefs.selected.pop(item.path, None)
@@ -1043,7 +1042,8 @@ class Dashboard(QMainWindow):
             self.configure(item)
             return
         try:
-            program = validate_launcher(item.path, target)
+            manual = self.prefs.selected.get(item.path) == target
+            program = validate_launcher(item.path, target, manual=manual)
             if self.prefs.ask_before_launch:
                 dlg, launch = launch_prompt(self, program)
                 dlg.exec()
@@ -1055,7 +1055,7 @@ class Dashboard(QMainWindow):
                 if remember:
                     self.prefs.ask_before_launch = False
                     self.save()
-            run_launcher(item.path, program)
+            run_launcher(item.path, program, manual=manual)
         except (ValueError, OSError) as ex:
             message(self, "Launch failed", str(ex) + "\n\nCheck Launch settings in the project details.")
 

@@ -141,7 +141,7 @@ def launch_button(owner, item, layout, *, split=False):
         "Launch" if target else "Set up",
         "play" if target else "settings",
         lambda: owner.launch(item),
-        "Launch program · Right-click for launch options" if target else "Choose a local program",
+        "Launch file · Right-click for launch options" if target else "Choose a local file",
         "primary" if target else "",
         15,
     )
