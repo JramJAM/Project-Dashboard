@@ -5,6 +5,7 @@ import re
 import stat
 import subprocess
 import sys
+import threading
 from contextlib import contextmanager
 from itertools import islice
 from pathlib import Path
@@ -215,8 +216,18 @@ def _child_environment() -> dict[str, str]:
     return env
 
 
+_dll_lock = threading.Lock()
+
+
 @contextmanager
 def _system_dll_search():
+    # SetDllDirectory is process-wide. Serialize only process creation.
+    with _dll_lock, _dll_scope():
+        yield
+
+
+@contextmanager
+def _dll_scope():
     # PyInstaller's Windows DLL search directory is inherited across CreateProcess.
     if not (_WINDOWS and getattr(sys, "frozen", False)):
         yield

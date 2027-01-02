@@ -10,6 +10,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from .models import GitInfo
+from .recipes import identify
 
 _TIMEOUT = 4
 _UNKNOWN = GitInfo(state="unknown", note="Could not read this Git repository.")
@@ -224,6 +225,8 @@ def _inspect(path: Path) -> GitInfo:
         **changes,
         branch=branch[:160],
         commit=str(commit.id)[:8],
+        revision=str(commit.id),
+        recipe=identify(commit.tree),
         summary=" ".join(subject.split())[:240],
         committed=commit.commit_time,
         upstream=upstream,

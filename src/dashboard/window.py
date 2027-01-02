@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import APP_NAME
+from .build_dialog import BuildDialog
 from .catalog import FILTERS, RELEASE_SORT, SORTS, Preferences, query, resource
 from .discovery import _safe_root
 from .dock import ProjectDock
@@ -171,6 +172,7 @@ class Dashboard(QMainWindow):
         self.watch.timeout.connect(self.theme_changed)
         if live_theme:
             self.watch.start()
+        self.build_dialog = None
         self.launcher = Launcher(self)
         self.build()
         self.search.setFocus()
@@ -428,6 +430,9 @@ class Dashboard(QMainWindow):
         self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         footer = box(gap=10)
         footer.addWidget(self.status, 1)
+        self.build_status = button("Build results", "", self.show_builds, role="flat")
+        self.build_status.setVisible(self.build_dialog is not None)
+        footer.addWidget(self.build_status)
         self.hints = label("↑ ↓   Move       Enter   Details       Shift+F10   Options    ", "small")
         footer.addWidget(self.hints)
         layout.addLayout(footer)
@@ -470,6 +475,21 @@ class Dashboard(QMainWindow):
             menu.addAction("List", lambda: self.switch(True))
             menu.addAction(self.dock.toggle.text(), self.dock.toggle.click)
         else:
+            builds = menu.addMenu("Build Distributable")
+            active = self.build_dialog and self.build_dialog.batch
+            current = self.current_project()
+            selected = builds.addAction("Selected Project", lambda: self.distribute([current]))
+            selected.setEnabled(bool(current and not self.worker and not active))
+            all_projects = builds.addAction(
+                "All Projects", lambda: self.distribute(list(self.records.values()))
+            )
+            all_projects.setEnabled(bool(self.records and not self.worker and not active))
+            if self.build_dialog:
+                builds.addSeparator()
+                builds.addAction("Build results", self.show_builds)
+            if self.worker:
+                builds.addAction("Waiting for scan…").setEnabled(False)
+            menu.addSeparator()
             key = self.prefs.quick_key if self.launcher.shortcut else ""
             menu.addAction("Quick Launch…" + ("\t" + key if key else ""), self.launcher.show)
             menu.addAction("Launcher settings…", self.launcher.settings)
@@ -478,6 +498,22 @@ class Dashboard(QMainWindow):
             menu.addAction("GitHub release access…", self.release_options)
             menu.addAction("Scan notes", self.notes).setEnabled(bool(self.warnings))
         menu.popup(menu.origin)
+
+    def show_builds(self):
+        self.build_dialog.showNormal()
+        self.build_dialog.raise_()
+        self.build_dialog.activateWindow()
+
+    def distribute(self, items):
+        if self.build_dialog:
+            if self.build_dialog.batch:
+                self.show_builds()
+                return
+            self.build_dialog.hide()
+            self.build_dialog.deleteLater()
+        self.build_dialog = BuildDialog(self, items)
+        self.build_status.setText("Building…" if self.build_dialog.batch else "Build results")
+        self.build_status.show()
 
     def project_menu(self, item, position):
         menu = QMenu(self)
@@ -1114,6 +1150,13 @@ class Dashboard(QMainWindow):
             message(self, "Launch failed", str(ex) + "\n\nCheck Launch settings in the project details.")
 
     def closeEvent(self, event):
+        if self.build_dialog and self.build_dialog.batch:
+            self.show_builds()
+            self.build_dialog.info.setText(
+                "Wait for the builds to finish or cancel them before closing Dashboard."
+            )
+            event.ignore()
+            return
         self.releases.cancel()
         if self.worker:
             self.closing = True

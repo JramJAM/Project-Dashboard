@@ -73,6 +73,7 @@ class CatalogTests(unittest.TestCase):
                 "launched",
                 "quick_key",
                 "tray_after",
+                "trusted_builds",
             },
         )
         self.file.write_bytes(b"invalid")
@@ -571,6 +572,46 @@ class DashboardTests(unittest.TestCase):
             tray.isSystemTrayAvailable.return_value = False
             launcher.poll()
             self.assertTrue(w.isVisible())
+
+    def test_build_review_is_explicit_and_all_includes_filtered_projects(self):
+        w = self.w
+        rev = "a" * 40
+        item = Project(
+            self.project, self.tile().item.details, GitInfo("clean", recipe="tools", revision=rev)
+        )
+        other = Project(self.root / "Other", Details("Other", "", "", 0), GitInfo())
+        w.records = {p.path: p for p in (item, other)}
+        w.search.setText("Studio")
+        self.wait()
+        tools = next(b for b in w.menus.findChildren(QPushButton) if b.text() == "Tools")
+        with patch("dashboard.build_dialog.build", return_value=self.root / "output.zip") as build:
+            tools.click()
+            menu = self.app.activePopupWidget()
+            builds = next(a for a in menu.actions() if a.text() == "Build Distributable").menu()
+            self.assertEqual([a.text() for a in builds.actions()], ["Selected Project", "All Projects"])
+            builds.actions()[1].trigger()
+            menu.hide()
+            dialog = w.build_dialog
+            self.assertEqual(dialog.states, {0: "Review", 1: "Skipped"})
+            self.assertFalse(w.prefs.trusted_builds)
+            build.assert_not_called()
+            dialog.remember.setChecked(True)
+            dialog.start.click()
+            self.wait()
+            self.assertEqual(dialog.states, {0: "Built", 1: "Skipped"})
+            self.assertEqual(Preferences(w.prefs.file).trusted_builds, {self.project: rev})
+            self.assertEqual(build.call_count, 1)
+            dialog.hide()
+            w.build_status.click()
+            self.assertTrue(dialog.isVisible())
+            w.distribute([item])
+            self.wait()
+            self.assertEqual(build.call_count, 2)
+            w.distribute(
+                [Project(item.path, item.details, GitInfo("clean", recipe="tools", revision="b" * 40))]
+            )
+            self.assertTrue(w.build_dialog.review)
+            self.assertEqual(build.call_count, 2)
 
     def test_custom_file_browse_save_refresh_and_launch(self):
         w = self.w

@@ -108,6 +108,12 @@ class Preferences:
         }
         key = data.get("quick_key", DEFAULT_KEY)
         self.quick_key = key if isinstance(key, str) else ""
+        approvals = data.get("trusted_builds")
+        self.trusted_builds = {
+            Path(k): v
+            for k, v in (approvals.items() if isinstance(approvals, dict) else ())
+            if isinstance(v, str) and "\0" not in k and Path(k).is_absolute()
+        }
         self.tray_after = data.get("tray_after") is True
         self.sort = data.get("sort") if data.get("sort") in SORTS else SORTS[0]
 
@@ -125,6 +131,7 @@ class Preferences:
             launched={str(k): v for k, v in self.launched.items()},
             quick_key=self.quick_key,
             tray_after=self.tray_after,
+            trusted_builds={str(k): v for k, v in self.trusted_builds.items()},
         )
         self.file.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(

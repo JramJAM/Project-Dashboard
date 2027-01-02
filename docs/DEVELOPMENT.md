@@ -34,6 +34,17 @@ export PYTHONPATH=src
 
 Build on each target operating system. Use a Linux file system that supports symbolic links and executable modes when copying the Linux build. The build script creates a fresh staging folder, checks the layout, runs the packaged Git reader on a temporary repository, then installs the result under `dist/windows` or `dist/linux`. A previous build is preserved in `build`. The launcher and lowercase `app` folder are a unit. Verify a copy outside the checkout with a disposable account or profile before distributing it.
 
+## Local distributable builds
+
+From **Tools → Build Distributable**, choose **Selected Project** for the current project or **All Projects** for the entire scan, including projects hidden by a filter. Wait for scanning to finish first. The command creates local archives and does not publish, push, tag or call an AI service.
+
+Review the path, commit and build commands for each checked project. Clear any you do not trust. Build scripts run with your account permissions and may download dependencies or run their own checks. The temporary checkout protects existing output from routine replacement and does not sandbox untrusted code. **Remember approval** is optional and applies to that path and commit only. Refresh with F5 after committing changes.
+
+- Install Git and the project's own build tools on the host. Depending on the recipe these include PowerShell, PowerShell 7, Python, Bash or the .NET SDK. Tools must be on Dashboard’s PATH. Windows PowerShell steps request RemoteSigned for that process. Machine policies still apply.
+- The Git worker recognizes specific pairs of platform scripts under scripts or tools and known Python build interfaces. See src/dashboard/recipes.py for the fixed commands. Scanning never runs them. Unsupported layouts and missing commits are skipped. No arbitrary command field is read from a project.
+- Up to two projects build concurrently. Each uses a separate checkout of the approved local commit. For projects with a tracked JAM Themes.json, Dashboard copies the current source collection from assets or src/app/assets into the portable app before archiving. Other working tree changes are excluded. Commit code changes before building.
+- Use **Build results** to return to a hidden queue. Select a project to see errors or open its output. **Open batch** shows the entire run. Each run gets a fresh directory under Distributables beside Dashboard’s settings. Windows creates ZIP files and Linux creates TAR.GZ files. Linux packages can still require system runtimes. Canceling leaves completed archives intact. Local archives do not replace distribution review or release checks.
+
 ## Automated checks and packages
 
 Open Actions → Dashboard → Run workflow to check a development revision. Pull requests to main, pushes to main and the weekly Tuesday run also test and package both platforms. Weekly and manual runs report newer Python pins and action versions in the job summary. Review upgrades before changing pins. A separate Dependabot runner is intentionally avoided so that every job is gated on public repository visibility.

@@ -40,6 +40,8 @@ class GitInfo:
     committed: float = 0
     note: str = ""
     github: str = ""
+    revision: str = ""
+    recipe: str = ""
 
 
 @dataclass(frozen=True)
